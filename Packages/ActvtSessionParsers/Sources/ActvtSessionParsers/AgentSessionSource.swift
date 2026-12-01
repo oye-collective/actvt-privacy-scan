@@ -115,19 +115,50 @@ public struct AgentSubagentRef: Sendable, Hashable {
 /// rollout that names this session as its parent), keyed by the session id each
 /// would have had; they are part of this session, and `mtime` is the newest of
 /// them all.
+///
+/// A session whose file continues another's history (Codex: a thread that was
+/// reverted or forked) says so in `transcript`. `superseded` are its earlier
+/// files, whose own records are still its spend though some are no longer in
+/// its transcript, and `formerIds` the ids those files were listed under when
+/// each was taken for a session of its own.
 public struct IndexableFile: Sendable, Hashable {
     public let url: URL
     public let mtime: Date
     public let fileSize: Int64
     public let sidecarDir: URL?
     public let subagents: [String: URL]
+    public let transcript: TranscriptFile
+    public let superseded: [TranscriptFile]
+    public let formerIds: Set<String>
 
-    public init(url: URL, mtime: Date, fileSize: Int64, sidecarDir: URL?, subagents: [String: URL] = [:]) {
+    public init(url: URL, mtime: Date, fileSize: Int64, sidecarDir: URL?, subagents: [String: URL] = [:],
+                inherited: SessionContent = .empty, superseded: [TranscriptFile] = [], formerIds: Set<String> = []) {
         self.url = url
         self.mtime = mtime
         self.fileSize = fileSize
         self.sidecarDir = sidecarDir
         self.subagents = subagents
+        self.transcript = TranscriptFile(url: url, inherited: inherited)
+        self.superseded = superseded
+        self.formerIds = formerIds
+    }
+}
+
+/// A transcript file with the history its records continue: nothing for most,
+/// the kept front of older files for one that Codex started on a revert or a
+/// fork. `content` is the transcript as a person reads it. What the file
+/// itself added, which is what it cost, starts where `inherited` ends.
+public struct TranscriptFile: Sendable, Hashable {
+    public let url: URL
+    public let inherited: SessionContent
+
+    public init(url: URL, inherited: SessionContent = .empty) {
+        self.url = url
+        self.inherited = inherited
+    }
+
+    public var content: SessionContent {
+        SessionContent(slices: inherited.slices + [SessionContent.Slice(url: url)])
     }
 }
 

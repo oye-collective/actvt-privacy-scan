@@ -75,7 +75,9 @@ public struct ClaudeProcessRegistry: Sendable {
 
     /// What a Claude Code process says it is doing, from its own entry. Only
     /// Claude Code 2.1.221 and later write it; older entries say nothing.
-    public enum Activity: Sendable, Equatable {
+    /// The raw values are what `actvt-cli sessions` sends for a session on
+    /// another machine, so they never change.
+    public enum Activity: String, Sendable, Equatable {
         /// `busy` or `shell`: working on a turn, however quiet its transcript is.
         case working
         /// `idle`: the turn is over and it sits at the prompt.

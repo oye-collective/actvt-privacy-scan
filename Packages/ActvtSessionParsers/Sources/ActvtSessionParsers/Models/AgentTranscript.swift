@@ -108,7 +108,12 @@ public struct TranscriptWindow: Sendable, Hashable {
 
     /// The window `request` names in the file at `url`, as it is now.
     public init(_ request: TranscriptWindowRequest, fileAt url: URL) throws {
-        self.init(request, fileSize: try SessionFileStream.contentSize(of: url))
+        try self.init(request, content: SessionContent(url))
+    }
+
+    /// The window `request` names in a session's content, as it is now.
+    public init(_ request: TranscriptWindowRequest, content: SessionContent) throws {
+        self.init(request, fileSize: try content.size())
     }
 
     /// The window `request` names in a file of `fileSize` bytes.

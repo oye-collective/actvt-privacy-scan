@@ -34,7 +34,14 @@ public enum AgentTranscriptLineReader {
     /// byte (a budget back from a cursor) and the window still starts on a line.
     public static func forEachLine(in fileURL: URL, startingIn range: Range<UInt64>,
                                    _ body: (Data, UInt64) throws -> Void) throws {
-        let stream = try SessionFileStream(url: fileURL)
+        try forEachLine(in: SessionContent(fileURL), startingIn: range, body)
+    }
+
+    /// The same over a session's content, with offsets counted across its
+    /// slices. A slice ends on a record boundary, so no line spans two.
+    public static func forEachLine(in content: SessionContent, startingIn range: Range<UInt64> = 0..<UInt64.max,
+                                   _ body: (Data, UInt64) throws -> Void) throws {
+        let stream = try SessionFileStream(content: content)
         // Read from the byte before the range: if it ends a line, the range
         // starts on one; otherwise everything up to the next newline belongs to
         // a line that started earlier and is dropped.

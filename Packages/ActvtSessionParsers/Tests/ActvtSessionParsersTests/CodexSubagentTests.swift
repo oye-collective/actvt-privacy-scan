@@ -120,7 +120,8 @@ final class CodexSubagentTests: XCTestCase {
 
     func testGroupingSurvivesACycle() {
         func s(_ id: String) -> CodexSessionsLocator.DiscoveredSession {
-            .init(sessionId: id, fileURL: URL(fileURLWithPath: "/tmp/\(id)"), lastUpdatedAt: Date())
+            .init(sessionId: id, rollouts: [.init(sessionId: id, rolloutId: id, fileURL: URL(fileURLWithPath: "/tmp/\(id)"),
+                                                  lastUpdatedAt: Date())])!
         }
         let parents = ["a": "b", "b": "a"]
         let groups = CodexSessionsLocator.group(["a": s("a"), "b": s("b")]) { parents[$0.sessionId] }

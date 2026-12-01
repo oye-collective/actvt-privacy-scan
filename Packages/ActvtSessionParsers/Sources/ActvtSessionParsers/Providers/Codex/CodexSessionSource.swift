@@ -15,13 +15,21 @@ import os.log
 /// Codex has no per-session sidecar directory. A sub-agent is a rollout of its
 /// own that names its parent in its first record; it is listed as part of that
 /// parent, as Claude Code's `subagents/` are (`CodexSessionsLocator.group`), and
-/// `indexableFile` hands its file to the parent's metrics.
+/// `indexableFile` hands its file to the parent's metrics. A session that was
+/// reverted is several rollouts; it is read as the history its newest one
+/// continues (`content(of:)`).
 public actor CodexSessionSource: AgentSessionSource {
     public nonisolated let kind: AgentKind = .codexCLI
     private nonisolated let logger = Logger(subsystem: "com.actvt.io", category: "CodexSessionSource")
 
     private let rootURL: URL
     private var byId: [String: CodexSessionsLocator.DiscoveredSession] = [:]
+    /// Every rollout file found, by rollout id: what `byId` is made from, and
+    /// where a rollout's inherited history is looked up.
+    private var rollouts: [String: CodexSessionsLocator.DiscoveredRollout] = [:]
+    /// The history each rollout continues, by file path (`.some(nil)` for
+    /// none). Read once per file, like its parent.
+    private var baseByPath: [String: CodexSessionsLocator.HistoryBase?] = [:]
     /// Each listed session's sub-agents, by the root session's id.
     private var subagentsOf: [String: [CodexSessionsLocator.DiscoveredSession]] = [:]
     /// The parent each rollout names, by file path ("" for none). Read once per
@@ -69,31 +77,34 @@ public actor CodexSessionSource: AgentSessionSource {
         let now = Date()
         let incremental = lastFullWalkAt.map { now.timeIntervalSince($0) < Self.incrementalWalkWindow } ?? false
 
-        var map: [String: CodexSessionsLocator.DiscoveredSession]
+        var found: [String: CodexSessionsLocator.DiscoveredRollout]
         if incremental {
-            let recent = (try? CodexSessionsLocator.discoverRecentSessions(
+            let recent = (try? CodexSessionsLocator.discoverRecentRollouts(
                 at: rootURL, dayBucketLimit: Self.recentDayBucketLimit
             )) ?? []
-            // Start from the last full walk so older sessions are never dropped;
-            // overlay refreshed recent rows (new sessions, updated mtimes).
-            map = self.byId
-            for entry in recent { map[entry.sessionId] = entry }
+            // Start from the last full walk so older rollouts are never dropped;
+            // overlay refreshed recent rows (new rollouts, updated mtimes).
+            found = self.rollouts
+            for entry in recent { found[entry.rolloutId] = entry }
         } else {
-            let discovered: [CodexSessionsLocator.DiscoveredSession]
+            let discovered: [CodexSessionsLocator.DiscoveredRollout]
             do {
-                discovered = try CodexSessionsLocator.discoverSessions(at: rootURL)
+                discovered = try CodexSessionsLocator.discoverRollouts(at: rootURL)
             } catch {
                 logger.warning("Failed to enumerate \(self.rootURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 return []
             }
-            map = [:]
-            map.reserveCapacity(discovered.count)
-            for entry in discovered { map[entry.sessionId] = entry }
+            found = [:]
+            found.reserveCapacity(discovered.count)
+            for entry in discovered { found[entry.rolloutId] = entry }
             self.lastFullWalkAt = now
         }
+        self.rollouts = found
+        let map = CodexSessionsLocator.sessions(of: found.values)
         self.byId = map
-        let listed = Set(map.values.map(\.fileURL.path))
+        let listed = Set(found.values.map(\.fileURL.path))
         parentByPath = parentByPath.filter { listed.contains($0.key) }
+        baseByPath = baseByPath.filter { listed.contains($0.key) }
         let groups = CodexSessionsLocator.group(map) { parent(of: $0) }
         self.subagentsOf = groups
 
@@ -114,11 +125,42 @@ public actor CodexSessionSource: AgentSessionSource {
         return found.id
     }
 
+    private func base(of rollout: CodexSessionsLocator.DiscoveredRollout) -> CodexSessionsLocator.HistoryBase? {
+        let path = rollout.fileURL.path
+        if let known = baseByPath[path] { return known }
+        let found = CodexSessionsLocator.historyBase(ofRolloutAt: rollout.fileURL)
+        if found.final { baseByPath[path] = .some(found.base) }
+        return found.base
+    }
+
+    /// A rollout with the history it continues. A session's transcript is its
+    /// newest rollout's: turns a revert dropped are in an older rollout past
+    /// the byte the new one continues from, so they are not part of it.
+    private func transcript(of rollout: CodexSessionsLocator.DiscoveredRollout) -> TranscriptFile {
+        var seen: Set<String> = []
+        return TranscriptFile(url: rollout.fileURL,
+                              inherited: SessionContent(slices: inherited(by: rollout, seen: &seen)))
+    }
+
+    /// The front of the rollout this one continues, after what that one
+    /// continues in turn. A base that is gone (pruned, or on another machine)
+    /// leaves the rollout's own records. A sub-agent's history stops at the
+    /// session that spawned it, as it does in Codex.
+    private func inherited(by rollout: CodexSessionsLocator.DiscoveredRollout,
+                           seen: inout Set<String>) -> [SessionContent.Slice] {
+        // Rollouts that continue each other in a loop can't come from Codex.
+        guard seen.insert(rollout.rolloutId).inserted,
+              let base = base(of: rollout), let source = rollouts[base.rolloutId],
+              !(base.attached && source.sessionId != rollout.sessionId)
+        else { return [] }
+        return inherited(by: source, seen: &seen) + [SessionContent.Slice(url: source.fileURL, length: base.endByteOffset)]
+    }
+
     // MARK: - Enrichment (Tier 2)
 
     public func loadSummary(id: String) async throws -> AgentSessionSummary {
         let session = try await resolveSession(id: id)
-        let head = try SessionFileHead(url: session.fileURL, maxLines: 200)
+        let head = try SessionFileHead(content: transcript(of: session.current).content, maxLines: 200)
         let derived = deriveSummaryFields(from: head.lines)
         let subagents = subagentsOf[id] ?? []
         // As its ref says: last updated when it or one of its sub-agents was.
@@ -147,14 +189,14 @@ public actor CodexSessionSource: AgentSessionSource {
         // which region-based isolation would otherwise flag as a data race
         // against the post-loop uses. A `nonisolated` helper keeps that state
         // purely local (and the heavy parse off the actor's critical section).
-        return try parseTranscript(fileURL: session.fileURL, id: id, window: request)
+        return try parseTranscript(content: transcript(of: session.current).content, id: id, window: request)
     }
 
     public func loadTranscript(fileAt url: URL, window request: TranscriptWindowRequest) async throws -> AgentTranscript {
-        try parseTranscript(fileURL: url, id: CodexSessionsLocator.transcriptStem(of: url.lastPathComponent), window: request)
+        try parseTranscript(content: SessionContent(url), id: CodexSessionsLocator.transcriptStem(of: url.lastPathComponent), window: request)
     }
 
-    private nonisolated func parseTranscript(fileURL: URL, id: String, window request: TranscriptWindowRequest) throws -> AgentTranscript {
+    private nonisolated func parseTranscript(content: SessionContent, id: String, window request: TranscriptWindowRequest) throws -> AgentTranscript {
         var turns: [AgentTurn] = []
         var cwd: String?
         var toolResultsByID: [String: ToolResult] = [:]
@@ -168,8 +210,9 @@ public actor CodexSessionSource: AgentSessionSource {
         let window: TranscriptWindow
 
         // Codex records carry no ids of their own, so a turn is named by the
-        // byte offset of its first record: the same id from wherever the file
-        // is read, which windowed reads of long sessions rely on (S-004).
+        // byte offset of its first record in the session's content: the same
+        // id from wherever it is read, which windowed reads of long sessions
+        // rely on (S-004), and the same after a revert for every turn kept.
         func flushAssistant() {
             guard !pendingBlocks.isEmpty else { return }
             turns.append(.assistant(
@@ -182,9 +225,9 @@ public actor CodexSessionSource: AgentSessionSource {
         }
 
         do {
-            window = try TranscriptWindow(request, fileAt: fileURL)
+            window = try TranscriptWindow(request, content: content)
             // Buffered chunked read instead of byte-at-a-time `URL.lines`.
-            try AgentTranscriptLineReader.forEachLine(in: fileURL, startingIn: window.start..<window.end) { data, offset in
+            try AgentTranscriptLineReader.forEachLine(in: content, startingIn: window.start..<window.end) { data, offset in
                 // Skip individual oversized lines rather than buffering them.
                 let lineBytes = data.count
                 if lineBytes > Self.maxLineBytes {
@@ -255,15 +298,19 @@ public actor CodexSessionSource: AgentSessionSource {
         guard let session = try? await resolveSession(id: id) else { return nil }
         let url = session.fileURL
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        let own = values?.contentModificationDate ?? session.lastUpdatedAt
+        let own = max(values?.contentModificationDate ?? session.lastUpdatedAt, session.lastUpdatedAt)
         let size = Int64(values?.fileSize ?? 0)
         let subagents = subagentsOf[id] ?? []
         // The newest of the session and its sub-agents, as its ref says, so a
         // sub-agent's write re-reads the session.
         let mtime = subagents.map(\.lastUpdatedAt).reduce(own, max)
+        // A rollout after the first was once listed under its own id.
         return IndexableFile(url: url, mtime: mtime, fileSize: size, sidecarDir: nil,
                              subagents: Dictionary(subagents.map { ($0.sessionId, $0.fileURL) },
-                                                   uniquingKeysWith: { a, _ in a }))
+                                                   uniquingKeysWith: { a, _ in a }),
+                             inherited: transcript(of: session.current).inherited,
+                             superseded: session.rollouts.dropLast().map { transcript(of: $0) },
+                             formerIds: Set(session.rollouts.map(\.rolloutId)).subtracting([id]))
     }
 
     // MARK: - Internals

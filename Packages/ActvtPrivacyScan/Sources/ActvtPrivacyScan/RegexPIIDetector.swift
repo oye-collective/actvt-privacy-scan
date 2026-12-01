@@ -46,7 +46,11 @@ public enum PIIRegexPatterns {
     /// (`glpat-…`), Hugging Face (`hf_…`), npm (`npm_…`), Google OAuth (`ya29.…`),
     /// PyPI (`pypi-AgEIcHlwaS5vcmc…`), SendGrid (`SG.<22>.<43>`), Twilio (`SK` + 32 hex),
     /// 1Password service accounts (`ops_eyJ…`) and Telegram bots (`<bot id>:<35>`).
-    public static let prefixedToken = #"\b(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|ya29\.[A-Za-z0-9_-]{40,}|pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|SK[0-9a-f]{32}(?![A-Za-z0-9])|ops_eyJ[A-Za-z0-9_-]{20,}|\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-]))"#
+    /// Ruleset 9 (B-073) adds Groq (`gsk_`), xAI (`xai-`), Replicate (`r8_`), Linear
+    /// (`lin_api_`), DigitalOcean (`dop_v1_`, `doo_`, `dor_`), Shopify (`shpat_`…),
+    /// Supabase (`sbp_`), Postman (`PMAK-`), Notion (`ntn_`), Grafana (`glsa_`, `glc_`),
+    /// Databricks (`dapi` + 32 hex) and Doppler (`dp.pt.`…).
+    public static let prefixedToken = #"\b(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|ya29\.[A-Za-z0-9_-]{40,}|pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|SK[0-9a-f]{32}(?![A-Za-z0-9])|ops_eyJ[A-Za-z0-9_-]{20,}|\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{60,}|r8_[A-Za-z0-9]{30,}|lin_api_[A-Za-z0-9]{40,}|do[por]_v1_[a-f0-9]{64,}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32,}|sbp_[a-f0-9]{40,}|PMAK-[a-f0-9]{24}-[a-f0-9]{34}|ntn_[A-Za-z0-9]{40,}|gl(?:sa|c)_[A-Za-z0-9_+/]{32,}|dapi[a-f0-9]{32}(?![A-Za-z0-9])|dp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,})"#
     /// Webhook URLs whose path is the credential: anyone holding one can post as
     /// the integration. Slack (`hooks.slack.com/services/T…/B…/…`) and Discord
     /// (`discord.com/api/webhooks/<id>/<token>`, also `discordapp.com`).
@@ -66,7 +70,8 @@ public enum PIIRegexPatterns {
     public static let passwordAssignment = #"(?i)(?<![A-Z0-9])(?:password|passwd|pwd|pass)["']?\s*[:=]\s*["']?(?!\$)([^"'\s]{8,})"#
     /// `Authorization: Bearer <token>` — the token is in capture group 1.
     public static let bearerToken = #"(?i)\bbearer\s+(?!\$)([A-Z0-9._~+/=-]{16,})"#
-    /// The password in a connection string, `scheme://user:PASSWORD@host` — group 1.
+    /// The password in a connection string, between the user's colon and the `@`
+    /// before the host — group 1.
     public static let urlPassword = #"://[^\s:/@]+:(?!\$)([^\s:/@]+)@"#
     /// A PEM private key block, through its END line, or to the end of its
     /// base64 body when the output was cut off before it.
@@ -86,7 +91,7 @@ public final class RegexPIIDetector: PIIDetector {
     /// Bump when the patterns or category mapping change so the metrics
     /// indexer (which stores this in `SessionMetrics.piiScanVersion`) re-scans
     /// stale rows on the next reconcile.
-    public static let rulesetVersion = 8
+    public static let rulesetVersion = 9
 
     public let isReady = true
 

@@ -25,7 +25,11 @@ public struct SessionFileHead: Sendable {
     public let isWholeFile: Bool
 
     public init(url: URL, maxLines: Int) throws {
-        let stream = try SessionFileStream(url: url)
+        try self.init(content: SessionContent(url), maxLines: maxLines)
+    }
+
+    public init(content: SessionContent, maxLines: Int) throws {
+        let stream = try SessionFileStream(content: content)
         var chunk = Data()
         var ended = false
         // A compressed file decodes in batches, so one read can stop short of

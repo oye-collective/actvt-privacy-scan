@@ -86,8 +86,8 @@ final class CompressedRolloutTests: XCTestCase {
     }
 
     func testACompressedRolloutKeepsItsSessionId() {
-        XCTAssertEqual(CodexSessionsLocator.sessionId(fromFileName: "rollout-2026-11-01T10-00-00-\(id).jsonl.zst"), id)
-        XCTAssertEqual(CodexSessionsLocator.sessionId(fromFileName: "rollout-2026-11-01T10-00-00-\(id).jsonl"), id)
+        XCTAssertEqual(CodexSessionsLocator.ids(fromFileName: "rollout-2026-11-01T10-00-00-\(id).jsonl.zst")?.sessionId, id)
+        XCTAssertEqual(CodexSessionsLocator.ids(fromFileName: "rollout-2026-11-01T10-00-00-\(id).jsonl")?.sessionId, id)
         XCTAssertFalse(CodexSessionsLocator.isRollout("rollout-x.json"))
         XCTAssertFalse(CodexSessionsLocator.isRollout("notes.jsonl.zst"))
     }
@@ -99,14 +99,14 @@ final class CompressedRolloutTests: XCTestCase {
         let name = "rollout-2026-11-01T10-00-00-\(id)"
         _ = try write(compressed(), name + ".jsonl.zst", in: day)
 
-        var found = try CodexSessionsLocator.discoverSessions(at: dir)
+        var found = try CodexSessionsLocator.discoverRollouts(at: dir)
         XCTAssertEqual(found.map(\.sessionId), [id])
         XCTAssertEqual(found.first?.fileURL.pathExtension, "zst")
 
         _ = try write(data, name + ".jsonl", in: day)   // mid-compression: both on disk
-        found = try CodexSessionsLocator.discoverSessions(at: dir)
+        found = try CodexSessionsLocator.discoverRollouts(at: dir)
         XCTAssertEqual(found.map(\.fileURL.lastPathComponent), [name + ".jsonl"])
-        let recent = try CodexSessionsLocator.discoverRecentSessions(at: dir, dayBucketLimit: 3)
+        let recent = try CodexSessionsLocator.discoverRecentRollouts(at: dir, dayBucketLimit: 3)
         XCTAssertEqual(recent.map(\.fileURL.lastPathComponent), [name + ".jsonl"])
     }
 }

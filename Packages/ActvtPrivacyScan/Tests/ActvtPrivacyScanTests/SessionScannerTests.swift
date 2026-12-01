@@ -9,7 +9,10 @@ import XCTest
 
 final class SessionScannerTests: XCTestCase {
 
-    private let token = "ghp_" + String(repeating: "A1b2", count: 9)
+    /// A GitHub token and a password, from `SecretFixtures` (never committed).
+    /// Each test that scans a session loads them first.
+    private var token = ""
+    private var password = ""
     /// A real-format IBAN and card number: they pass MOD97 and Luhn, so the
     /// detector reports them wherever it is shown them.
     private let iban = "GB82WEST12345698765432"
@@ -21,6 +24,11 @@ final class SessionScannerTests: XCTestCase {
             .appendingPathComponent("privacy-scan-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("-Users-x-proj"),
                                                 withIntermediateDirectories: true)
+    }
+
+    private func loadSecrets() throws {
+        token = try SecretFixtures.string("githubToken")
+        password = try SecretFixtures.string("toolOutputPassword")
     }
 
     override func tearDownWithError() throws {
@@ -43,7 +51,7 @@ final class SessionScannerTests: XCTestCase {
                                       "input": ["command": "export GITHUB_TOKEN=\(token)"]]]]],
             ["type": "user", "uuid": "u2", "timestamp": "2026-03-01T12:00:06.000Z",
              "message": ["role": "user",
-                         "content": [["type": "tool_result", "tool_use_id": "t1", "content": "password=hunter2hunter2"]]]],
+                         "content": [["type": "tool_result", "tool_use_id": "t1", "content": "password=" + password]]]],
             // Not text: an attached image's base64 and a record id. Neither may be read.
             ["type": "user", "uuid": card, "timestamp": "2026-03-01T12:00:07.000Z",
              "message": ["role": "user",
@@ -55,6 +63,7 @@ final class SessionScannerTests: XCTestCase {
     /// Findings come from the prompt, the tool call and the tool output, and
     /// never from image data or record ids.
     func testScansWhatAPersonReadsAndNothingElse() async throws {
+        try loadSecrets()
         try writeClaudeSession("s1", try session())
         let source = ClaudeCodeSessionSource(rootURL: root)
         let refs = try await source.listSessionRefs()
@@ -70,12 +79,13 @@ final class SessionScannerTests: XCTestCase {
 
     /// No finding carries the value or its end.
     func testFindingsNeverHoldTheValue() async throws {
+        try loadSecrets()
         try writeClaudeSession("s1", try session())
         let source = ClaudeCodeSessionSource(rootURL: root)
         let ref = try await source.listSessionRefs()[0]
         for finding in try await SessionScanner().scan(ref, from: source) {
             XCTAssertFalse(finding.preview.contains(token))
-            XCTAssertFalse(finding.preview.contains("hunter2"))
+            XCTAssertFalse(finding.preview.contains(password))
             XCTAssertFalse(finding.preview.contains("ops@"))
         }
         XCTAssertEqual(SessionScanner.preview(of: token), "ghp_… (40 chars)")
@@ -84,6 +94,7 @@ final class SessionScannerTests: XCTestCase {
 
     /// The same secret twice counts as one distinct value.
     func testRepeatsShareAHash() async throws {
+        try loadSecrets()
         var records = try session()
         records.append(["type": "user", "uuid": "u3", "timestamp": "2026-03-01T12:00:08.000Z",
                         "message": ["role": "user", "content": "again: \(token)"]])
@@ -98,6 +109,7 @@ final class SessionScannerTests: XCTestCase {
     /// A secret a subagent typed is found in its own transcript, and says
     /// which subagent; the session's thread is scanned once as before.
     func testScansSubagentTranscripts() async throws {
+        try loadSecrets()
         try writeClaudeSession("s1", try session())
         let dir = root.appendingPathComponent("-Users-x-proj/s1/subagents")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -153,6 +165,7 @@ final class SessionScannerTests: XCTestCase {
 
     /// Each file is recognized by its records, whatever it is called and wherever it is.
     func testSessionFilesAreRecognizedByTheirRecords() throws {
+        try loadSecrets()
         let export = try writeExport()
         XCTAssertEqual(AgentSessionFile.kind(ofFileAt: export.appendingPathComponent("claude.jsonl")), .claudeCode)
         XCTAssertEqual(AgentSessionFile.kind(ofFileAt: export.appendingPathComponent("codex.jsonl")), .codexCLI)
@@ -163,6 +176,7 @@ final class SessionScannerTests: XCTestCase {
     /// A file outside every agent's folder is scanned by its agent's reader,
     /// as fully as the same session in place.
     func testScansAFileWhereverItLies() async throws {
+        try loadSecrets()
         let export = try writeExport()
         let registry = AgentSessionRegistry.makeDefault()
         func scan(_ name: String) async throws -> [SessionFinding] {
@@ -181,6 +195,7 @@ final class SessionScannerTests: XCTestCase {
 
     /// Archived Codex sessions are read like live ones, from their own folder.
     func testArchivedCodexSessionsAreListed() async throws {
+        try loadSecrets()
         let archived = root.appendingPathComponent("archived_sessions", isDirectory: true)
         try FileManager.default.createDirectory(at: archived, withIntermediateDirectories: true)
         let id = "0199f0a1-2b3c-7d4e-8f90-a1b2c3d4e5f6"
