@@ -97,6 +97,9 @@ public enum ClaudeTranscriptParser {
         public var webSearchRequests: Int64
         public var webFetchRequests: Int64
         public var serviceTier: String?
+        /// `"fast"` for a fast-mode response, `"standard"` otherwise; absent on
+        /// older transcripts.
+        public var speed: String? = nil
     }
 
     /// Metrics-relevant fields attached to an assistant record that the display
@@ -329,7 +332,8 @@ public enum ClaudeTranscriptParser {
             cacheRead: int64(usage["cache_read_input_tokens"]),
             webSearchRequests: int64(serverToolUse?["web_search_requests"]),
             webFetchRequests: int64(serverToolUse?["web_fetch_requests"]),
-            serviceTier: usage["service_tier"] as? String
+            serviceTier: usage["service_tier"] as? String,
+            speed: usage["speed"] as? String
         )
     }
 

@@ -28,6 +28,13 @@ public struct ClaudeProcessRegistry: Sendable {
     /// whose Claude Code writes it (2.1.221 and later). When two processes
     /// run one session, one at work is the answer.
     public let activities: [String: Activity]
+    /// Since when each of those sessions has been doing it, when its Claude
+    /// Code says (`statusUpdatedAt`, 2.1.331 and later). A wait that began
+    /// before Actvt started keeps its true start.
+    public let activitySince: [String: Date]
+    /// Why each waiting session waits, in Claude Code's words (`waitingFor`),
+    /// only while its activity is `needsUser`.
+    public let waitingFor: [String: String]
 
     /// The registry beside a `projects` root, or nil when there is none: an
     /// older Claude Code, or a root that isn't a config directory's
@@ -38,6 +45,8 @@ public struct ClaudeProcessRegistry: Sendable {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return nil }
         var live = Set<String>()
         var activities: [String: Activity] = [:]
+        var since: [String: Date] = [:]
+        var why: [String: String] = [:]
         for name in names where name.hasSuffix(".json") {
             guard let data = FileManager.default.contents(atPath: directory.appendingPathComponent(name).path),
                   let entry = try? JSONDecoder().decode(Entry.self, from: data),
@@ -48,10 +57,14 @@ public struct ClaudeProcessRegistry: Sendable {
                                        kind: entry.kind),
                activities[entry.sessionId] != .working {
                 activities[entry.sessionId] = activity
+                since[entry.sessionId] = entry.statusSince
+                why[entry.sessionId] = activity == .needsUser ? entry.waitingFor : nil
             }
         }
         liveSessionIds = live
         self.activities = activities
+        activitySince = since
+        waitingFor = why
     }
 
     private struct Entry: Decodable {
@@ -71,6 +84,12 @@ public struct ClaudeProcessRegistry: Sendable {
         /// `interactive` for a terminal or IDE session; the others (`bg`,
         /// `daemon`, `daemon-worker`) are runs nobody sits at.
         let kind: String?
+        /// When `status` last changed, in milliseconds since 1970 (2.1.331).
+        let statusUpdatedAt: Double?
+
+        var statusSince: Date? {
+            statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1_000) }
+        }
     }
 
     /// What a Claude Code process says it is doing, from its own entry. Only
@@ -109,10 +128,17 @@ public struct ClaudeProcessRegistry: Sendable {
     public struct Declaration: Sendable, Equatable {
         public let sessionId: String
         public let activity: Activity?
+        /// Since when it has been doing it, when its Claude Code says.
+        public let since: Date?
+        /// Why it waits, only while it needs the user (`permission prompt`,
+        /// `input needed`, `sandbox request`).
+        public let waitingFor: String?
 
-        public init(sessionId: String, activity: Activity?) {
+        public init(sessionId: String, activity: Activity?, since: Date? = nil, waitingFor: String? = nil) {
             self.sessionId = sessionId
             self.activity = activity
+            self.since = since
+            self.waitingFor = waitingFor
         }
     }
 
@@ -131,9 +157,10 @@ public struct ClaudeProcessRegistry: Sendable {
               let recorded = parseLstart(entry.procStart),
               Int64(recorded.timeIntervalSince1970) == Int64(startedAt.timeIntervalSince1970)
         else { return nil }
-        return Declaration(sessionId: entry.sessionId,
-                           activity: Activity(status: entry.status, waitingFor: entry.waitingFor, needs: entry.needs,
-                                              kind: entry.kind))
+        let activity = Activity(status: entry.status, waitingFor: entry.waitingFor, needs: entry.needs,
+                                kind: entry.kind)
+        return Declaration(sessionId: entry.sessionId, activity: activity, since: entry.statusSince,
+                           waitingFor: activity == .needsUser ? entry.waitingFor : nil)
     }
 
     /// Whether `pid` runs now and started when `procStart` says.

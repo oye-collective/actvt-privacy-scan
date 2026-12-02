@@ -67,6 +67,13 @@ public actor CodexSessionSource: AgentSessionSource {
         }
     }
 
+    /// The sessions, and the archive Codex moves sessions into
+    /// (`~/.codex/archived_sessions`, beside them): Actvt lists no archived
+    /// session, but they take disk all the same.
+    public nonisolated func storageRoots() async -> [URL] {
+        [rootURL, rootURL.deletingLastPathComponent().appendingPathComponent("archived_sessions", isDirectory: true)]
+    }
+
     // MARK: - Listing (Tier 1)
 
     public func listSessionRefs() async throws -> [AgentSessionRef] {

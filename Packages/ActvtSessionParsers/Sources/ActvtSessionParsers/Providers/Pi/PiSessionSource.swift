@@ -51,6 +51,8 @@ public actor PiSessionSource: AgentSessionSource {
         }
     }
 
+    public nonisolated func storageRoots() async -> [URL] { [rootURL] }
+
     // MARK: - Listing (Tier 1)
 
     public func listSessionRefs() async throws -> [AgentSessionRef] {

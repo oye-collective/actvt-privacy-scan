@@ -66,10 +66,17 @@ public protocol AgentSessionSource: Sendable {
     /// indexer. Returning `nil` means "not indexable" — the default. Providers
     /// that own real files override this.
     func indexableFile(for id: String) async -> IndexableFile?
+
+    /// The folders this agent keeps its sessions in, the ones it lists them
+    /// from, for measuring the disk they take (`SessionStorage`). Empty, the
+    /// default, for a provider with no folder of its own.
+    func storageRoots() async -> [URL]
 }
 
 public extension AgentSessionSource {
     func indexableFile(for id: String) async -> IndexableFile? { nil }
+
+    func storageRoots() async -> [URL] { [] }
 
     func listSubagents(of id: String) async throws -> [AgentSubagentRef] { [] }
 

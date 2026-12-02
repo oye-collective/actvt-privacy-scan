@@ -91,6 +91,8 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
 
     // MARK: - Roots
 
+    public func storageRoots() async -> [URL] { currentRoots() }
+
     /// All roots to list right now. Desktop roots are re-discovered lazily, at
     /// most every `desktopRediscoveryInterval` — a newly-appeared store shows up
     /// on a later refresh (the focus-refresh backstop covers the gap).
