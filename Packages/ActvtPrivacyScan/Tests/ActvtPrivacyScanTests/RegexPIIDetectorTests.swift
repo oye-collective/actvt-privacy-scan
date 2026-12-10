@@ -283,4 +283,18 @@ final class RegexPIIDetectorTests: XCTestCase {
     func testReady() {
         XCTAssertTrue(detector.isReady)
     }
+
+    /// Callers make a detector per text: the transcript outline masks each
+    /// visible row on every scroll step, and the indexer makes one per session.
+    /// Making one must not recompile the patterns (P-035: compiling them was the
+    /// heaviest Actvt work on the main thread while a session scrolled), and a
+    /// fresh detector must find exactly what a long-lived one does.
+    func testFreshDetectorPerTextIsCheapAndAgrees() {
+        let texts = (0..<2_000).map { "row \($0): Bash · mail a\($0)@b.com" }
+        let start = Date()
+        let fresh = texts.map { RegexPIIDetector().scan($0).map(\.range) }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(fresh, texts.map { detector.scan($0).map(\.range) })
+        XCTAssertLessThan(elapsed, 0.25, "2,000 detectors took \(elapsed) s: the patterns are being recompiled")
+    }
 }

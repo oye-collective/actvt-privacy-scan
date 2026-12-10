@@ -139,6 +139,9 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
     // MARK: - Enrichment (Tier 2)
 
     public func loadSummary(id: String) async throws -> AgentSessionSummary {
+        // Loads queue on this actor one at a time; one asked for by a row
+        // that has scrolled away is skipped rather than read (P-049).
+        try Task.checkCancellation()
         let located = try await resolveSession(id: id)
         let session = located.session
         let head = try SessionFileHead(url: session.fileURL, maxLines: 200)

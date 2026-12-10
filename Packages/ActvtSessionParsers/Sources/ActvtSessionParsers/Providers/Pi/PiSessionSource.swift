@@ -76,6 +76,8 @@ public actor PiSessionSource: AgentSessionSource {
     // MARK: - Enrichment (Tier 2)
 
     public func loadSummary(id: String) async throws -> AgentSessionSummary {
+        // Skipped when its row has scrolled away while it waited (P-049).
+        try Task.checkCancellation()
         let session = try await resolveSession(id: id)
         let head = try SessionFileHead(url: session.fileURL, maxLines: Self.summaryHeaderLines)
         let fields = deriveSummaryFields(from: head.lines)

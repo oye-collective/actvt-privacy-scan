@@ -110,7 +110,15 @@ public final class RegexPIIDetector: PIIDetector {
     /// Patterns in precedence order: earlier entries win when ranges overlap.
     private let rules: [PIIRule]
 
+    /// Compiling these patterns costs far more than scanning a short text, and
+    /// callers make a detector per text (the transcript outline masks every
+    /// visible row on each scroll step). The compiled expressions are immutable
+    /// and safe to share across threads, so every detector shares one set.
     public init() {
+        rules = Self.compiledRules
+    }
+
+    private static let compiledRules: [PIIRule] = {
         func make(_ pattern: String, _ options: NSRegularExpression.Options = []) -> NSRegularExpression? {
             try? NSRegularExpression(pattern: pattern, options: options)
         }
@@ -149,8 +157,8 @@ public final class RegexPIIDetector: PIIDetector {
             rule(P.itin, .nationalID),
             rule(P.ukNINO, .nationalID),
         ]
-        rules = candidates.compactMap { $0 }
-    }
+        return candidates.compactMap { $0 }
+    }()
 
     public func scan(_ text: String) -> [PIISpan] {
         guard !text.isEmpty else { return [] }

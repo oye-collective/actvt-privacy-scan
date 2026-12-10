@@ -166,6 +166,8 @@ public actor CodexSessionSource: AgentSessionSource {
     // MARK: - Enrichment (Tier 2)
 
     public func loadSummary(id: String) async throws -> AgentSessionSummary {
+        // Skipped when its row has scrolled away while it waited (P-049).
+        try Task.checkCancellation()
         let session = try await resolveSession(id: id)
         let head = try SessionFileHead(content: transcript(of: session.current).content, maxLines: 200)
         let derived = deriveSummaryFields(from: head.lines)

@@ -17,15 +17,17 @@ public struct AgentSessionRef: Identifiable, Sendable, Hashable {
     public let id: String
     public let agentKind: AgentKind
     public let lastUpdatedAt: Date
+    /// Stable identity across providers. Built once: the app reads it for every
+    /// session on each pass over the list (the live count, pins, the order),
+    /// and building it on each read cost ~15 ms a pass at 5,000 sessions (P-043).
+    public let compositeKey: String
 
     public init(id: String, agentKind: AgentKind, lastUpdatedAt: Date) {
         self.id = id
         self.agentKind = agentKind
         self.lastUpdatedAt = lastUpdatedAt
+        self.compositeKey = "\(agentKind.rawValue):\(id)"
     }
-
-    /// Stable identity across providers.
-    public var compositeKey: String { "\(agentKind.rawValue):\(id)" }
 }
 
 /// Enriched per-session metadata used by the session list UI.
