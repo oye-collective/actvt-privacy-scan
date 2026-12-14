@@ -71,6 +71,11 @@ public protocol AgentSessionSource: Sendable {
     /// from, for measuring the disk they take (`SessionStorage`). Empty, the
     /// default, for a provider with no folder of its own.
     func storageRoots() async -> [URL]
+
+    /// The turns other sessions' messages started, with what each used
+    /// (#105). Empty, the default, for an agent whose sessions don't message
+    /// each other.
+    func messageTurns(of id: String) async throws -> [SessionMessageTurn]
 }
 
 public extension AgentSessionSource {
@@ -79,6 +84,8 @@ public extension AgentSessionSource {
     func storageRoots() async -> [URL] { [] }
 
     func listSubagents(of id: String) async throws -> [AgentSubagentRef] { [] }
+
+    func messageTurns(of id: String) async throws -> [SessionMessageTurn] { [] }
 
     /// Never reached for a provider that lists no subagents.
     func loadTranscript(of subagent: AgentSubagentRef, window: TranscriptWindowRequest) async throws -> AgentTranscript {

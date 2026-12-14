@@ -211,17 +211,21 @@ final class SessionScannerTests: XCTestCase {
         XCTAssertEqual(findings.map(\.category), [.secret])
     }
 
-    /// System notifications are scaffolding, and empty texts are skipped.
-    func testScannableTextsSkipNotificationsAndEmptyText() {
+    /// A notice (a task's result, a compaction's summary) and a message from
+    /// another session or a subagent are the session's words, so they are
+    /// read (B-100: they were prompts before Claude Code's marks were read).
+    /// Empty texts are skipped.
+    func testScannableTextsReadNoticesAndMessagesAndSkipEmptyText() {
         let at = Date(timeIntervalSince1970: 0)
         let transcript = AgentTranscript(
             sessionId: "s", agentKind: .claudeCode, projectPath: "/p",
             turns: [
                 .systemNotification(recordUUID: "n", text: "mail ops@example.com", timestamp: at),
+                .message(recordUUID: "m", from: .session("reviewer"), text: "write to ops@example.com", timestamp: at),
                 .user(recordUUID: "u", text: "", timestamp: at),
                 .assistant(recordUUID: "a", blocks: [.thinking("hmm"), .text("ok")], timestamp: at),
             ],
             toolResultsByID: ["t": ToolResult(content: "out", isError: false)])
-        XCTAssertEqual(transcript.scannableTexts.map(\.kind), [.thinking, .assistant, .toolResult])
+        XCTAssertEqual(transcript.scannableTexts.map(\.kind), [.notice, .message, .thinking, .assistant, .toolResult])
     }
 }

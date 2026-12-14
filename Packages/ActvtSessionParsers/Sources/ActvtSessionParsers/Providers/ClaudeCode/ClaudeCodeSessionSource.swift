@@ -239,6 +239,11 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
         return try ClaudeProjectsLocator.responseUsage(of: located.session, root: located.root)
     }
 
+    public func messageTurns(of id: String) async throws -> [SessionMessageTurn] {
+        let located = try await resolveSession(id: id)
+        return try ClaudeProjectsLocator.messageTurns(of: located.session, root: located.root)
+    }
+
     // MARK: - Subagents
 
     /// Each `subagents/agent-<id>.jsonl` beside the session, with the type and
@@ -290,6 +295,7 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
         var cwd: String?
         var toolResultsByID: [String: ToolResult] = [:]
         var memorySources: [MemorySource] = []
+        var peerNames: [String: String] = [:]
         let window: TranscriptWindow
 
         do {
@@ -324,8 +330,9 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
                         )
                     }
 
-                case let .assistant(uuid, rawBlocks, timestamp, isSidechain, _):
+                case let .assistant(uuid, rawBlocks, timestamp, isSidechain, meta):
                     guard thread.owns(isSidechain: isSidechain) else { return }
+                    if cwd == nil, let recordCwd = meta.cwd { cwd = recordCwd }
                     // Token-only assistant records (no display blocks) carry
                     // usage for metrics but render nothing — skip them here.
                     guard !rawBlocks.isEmpty else { return }
@@ -342,7 +349,11 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
                 case let .systemNotification(uuid, _, text, timestamp):
                     turns.append(.systemNotification(recordUUID: uuid, text: text, timestamp: timestamp))
 
-                case .aiTitle, .customTitle:
+                case let .message(uuid, sender, address, text, timestamp):
+                    turns.append(.message(recordUUID: uuid, from: sender, text: text, timestamp: timestamp))
+                    if let address, case let .session(name?) = sender { peerNames[address] = name }
+
+                case .aiTitle, .customTitle, .command:
                     return
 
                 case let .memorySources(_, sources, _, isSidechain):
@@ -369,6 +380,7 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
             turns: turns,
             toolResultsByID: toolResultsByID,
             memorySources: memorySources,
+            peerNames: peerNames,
             window: window
         )
     }
@@ -440,6 +452,9 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
         /// The latest `custom-title` record's text; empty once a record cleared it.
         var customTitle: String?
         var firstUserText: String?
+        /// The first slash command typed: the title of a session with no
+        /// prompt and no AI title (a headless `claude -p "/skill"` run).
+        var firstCommand: String?
         var cwd: String?
         var gitBranch: String?
         var startedAt: Date?
@@ -452,9 +467,9 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
         var title: String? {
             if let name { return name }
             if let aiTitle, !aiTitle.isEmpty { return aiTitle }
-            if let firstUserText {
+            if let firstText = firstUserText ?? firstCommand {
                 // Truncate to a single line, ~80 chars.
-                let firstLine = firstUserText.split(whereSeparator: \.isNewline).first.map(String.init) ?? firstUserText
+                let firstLine = firstText.split(whereSeparator: \.isNewline).first.map(String.init) ?? firstText
                 return firstLine.count > 80 ? String(firstLine.prefix(80)) + "…" : firstLine
             }
             return nil
@@ -482,12 +497,17 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
             case .userToolResults:
                 continue
 
-            case let .assistant(_, _, timestamp, isSidechain, _):
+            case let .assistant(_, _, timestamp, isSidechain, meta):
                 guard !isSidechain else { continue }
                 if fields.startedAt == nil { fields.startedAt = timestamp }
                 if responses.opensResponse(record) { fields.messageCount += 1 }
+                // Every record carries the working directory, not only the
+                // person's prompts: a session whose only text Claude Code
+                // wrote itself still has a project (B-100), as in the index.
+                if fields.cwd == nil, let cwd = meta.cwd { fields.cwd = cwd }
+                if fields.gitBranch == nil, let gitBranch = meta.gitBranch { fields.gitBranch = gitBranch }
 
-            case let .systemNotification(_, _, _, timestamp):
+            case let .systemNotification(_, _, _, timestamp), let .message(_, _, _, _, timestamp):
                 if fields.startedAt == nil { fields.startedAt = timestamp }
 
             case .aiTitle(let text):
@@ -498,6 +518,11 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
 
             case .memorySources:
                 continue
+
+            case let .command(_, text, timestamp, isSidechain):
+                guard !isSidechain else { continue }
+                if fields.firstCommand == nil { fields.firstCommand = text }
+                if fields.startedAt == nil { fields.startedAt = timestamp }
             }
         }
 

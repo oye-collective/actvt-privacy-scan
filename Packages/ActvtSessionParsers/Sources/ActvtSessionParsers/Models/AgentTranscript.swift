@@ -22,6 +22,11 @@ public struct AgentTranscript: Sendable, Hashable {
     /// Instruction files and memory indexes the agent loaded, in load order,
     /// each path once. Empty for agents that don't record them.
     public let memorySources: [MemorySource]
+    /// The names other sessions go by, keyed by the address their messages
+    /// came from. A `SendMessage` call may address a session either way, so
+    /// its recipient reads by name wherever this knows one. Empty for agents
+    /// that don't message each other.
+    public let peerNames: [String: String]
     /// The bytes of the session file these turns were read from. nil when the
     /// transcript is not a window onto a file (a remote host whose CLI predates
     /// windows).
@@ -34,6 +39,7 @@ public struct AgentTranscript: Sendable, Hashable {
         turns: [AgentTurn],
         toolResultsByID: [String: ToolResult],
         memorySources: [MemorySource] = [],
+        peerNames: [String: String] = [:],
         window: TranscriptWindow? = nil
     ) {
         self.sessionId = sessionId
@@ -42,6 +48,7 @@ public struct AgentTranscript: Sendable, Hashable {
         self.turns = turns
         self.toolResultsByID = toolResultsByID
         self.memorySources = memorySources
+        self.peerNames = peerNames
         self.window = window
     }
 
@@ -53,11 +60,13 @@ public struct AgentTranscript: Sendable, Hashable {
         var turns: [AgentTurn] = []
         var toolResults: [String: ToolResult] = [:]
         var memorySources: [MemorySource] = []
+        var peerNames: [String: String] = [:]
         for window in windows {
             for turn in window.turns where seen.insert(turn.recordUUID).inserted {
                 turns.append(turn)
             }
             toolResults.merge(window.toolResultsByID) { _, later in later }
+            peerNames.merge(window.peerNames) { _, later in later }
             for source in window.memorySources {
                 if let index = memorySources.firstIndex(where: { $0.path == source.path }) {
                     memorySources[index].absorb(source)
@@ -77,6 +86,7 @@ public struct AgentTranscript: Sendable, Hashable {
             turns: turns,
             toolResultsByID: toolResults,
             memorySources: memorySources,
+            peerNames: peerNames,
             window: range
         )
     }
@@ -166,12 +176,16 @@ public enum AgentTurn: Sendable, Hashable {
     case user(recordUUID: String, text: String, timestamp: Date)
     case assistant(recordUUID: String, blocks: [AssistantBlock], timestamp: Date)
     case systemNotification(recordUUID: String, text: String, timestamp: Date)
+    /// Words another session or a subagent sent this one (#105): not the
+    /// person's prompt, but read like one, under who sent it.
+    case message(recordUUID: String, from: MessageSender, text: String, timestamp: Date)
 
     public var recordUUID: String {
         switch self {
         case .user(let u, _, _),
              .assistant(let u, _, _),
-             .systemNotification(let u, _, _):
+             .systemNotification(let u, _, _),
+             .message(let u, _, _, _):
             return u
         }
     }
@@ -180,19 +194,20 @@ public enum AgentTurn: Sendable, Hashable {
         switch self {
         case .user(_, _, let t),
              .assistant(_, _, let t),
-             .systemNotification(_, _, let t):
+             .systemNotification(_, _, let t),
+             .message(_, _, _, let t):
             return t
         }
     }
+}
 
-    /// True for turns whose text content should be subject to PII scanning.
-    /// System notifications are skipped (they're scaffolding, not user data).
-    public var participatesInPIIScan: Bool {
-        switch self {
-        case .user, .assistant: return true
-        case .systemNotification: return false
-        }
-    }
+/// Who sent a `.message` turn.
+public enum MessageSender: Sendable, Hashable {
+    /// Another Claude Code session, by the name it goes by when its message
+    /// carries one.
+    case session(String?)
+    /// One of this session's own subagents, reporting back.
+    case subagent
 }
 
 /// Content inside an assistant turn. Mirrors Claude's block-level discriminated

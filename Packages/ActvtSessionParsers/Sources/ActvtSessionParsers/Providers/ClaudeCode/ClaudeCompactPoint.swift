@@ -2,28 +2,31 @@
 //  ClaudeCompactPoint.swift
 //  ActvtSessionParsers
 //
-//  Where a Claude Code session auto-compacts (T-093).
+//  Where a Claude Code session auto-compacts (T-093, T-095).
 //
 
 import Foundation
 import Synchronization
 
 /// Where a Claude Code session will auto-compact, worked out the way Claude
-/// Code works it out (read from its 2.1.332 source):
+/// Code works it out (read from its 2.1.332 and 2.1.335 source):
 ///
 /// - The window is the `autoCompactWindow` the user set, capped at the model's
 ///   own window. The settings files are read from the highest priority down
 ///   (managed, local, project, user); the first file that sets one for this
 ///   model wins, and inside a file a `modelSettings.<model>` entry beats the
-///   top-level value. `"auto"` with no server-tuned table cached means the
-///   model's own window, as it does in Claude Code.
+///   top-level value.
 /// - It compacts once the context passes the window, less the output reserve
 ///   (the model's max output, at most 20,000; every current Claude model's is
 ///   larger, so 20,000), less a 13,000 buffer.
 ///
-/// Auto-compact can be off (`autoCompactEnabled: false` in `~/.claude.json`),
-/// and with `"auto"` a window table the server tunes can be cached there; in
-/// both cases there is no point to show. The environment can also move or
+/// Nothing set means `"auto"`, and Claude Code resolves `"auto"` to a window
+/// Anthropic serves per model (a feature flag, else the model's served
+/// `default_auto_compact_window`), which no file on the machine holds: on dgx,
+/// Opus 5.5 sessions with nothing set compact at 367,000, a 400,000 window, not
+/// the model's 1,000,000 (T-095, 2026-12-11). So only a window the user set
+/// gives a point. Auto-compact can also be off (`autoCompactEnabled: false` in
+/// `~/.claude.json`), and then there is no point to show. The environment can also move or
 /// disable it (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
 /// `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `DISABLE_AUTO_COMPACT`,
 /// `DISABLE_COMPACT`). Actvt can't read a session's environment, but a
@@ -44,11 +47,82 @@ public enum ClaudeCompactPoint {
     /// The smallest window Claude Code accepts for `autoCompactWindow`.
     public static let minimumWindow: Int64 = 100_000
 
-    /// A configured window, and the file it came from.
-    public struct Configured: Equatable, Sendable {
-        /// The tokens set, or nil for `"auto"`.
-        public let window: Int64?
-        public let file: URL
+    /// A window as a settings file writes it: tokens, or `"auto"`.
+    public enum Window: Hashable, Sendable, Codable {
+        case tokens(Int64)
+        case auto
+
+        /// Written as the settings file writes it, a number or `"auto"`.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let tokens = try? container.decode(Int64.self) {
+                self = .tokens(tokens)
+            } else if (try? container.decode(String.self))?.lowercased() == "auto" {
+                self = .auto
+            } else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "not a window")
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .tokens(let tokens): try container.encode(tokens)
+            case .auto: try container.encode("auto")
+            }
+        }
+    }
+
+    /// What one settings file sets: a top-level `autoCompactWindow`, and
+    /// `modelSettings.<model>.autoCompactWindow` by the key as written.
+    public struct Layer: Hashable, Sendable, Codable {
+        public let window: Window?
+        public let perModel: [String: Window]
+
+        public init(window: Window?, perModel: [String: Window] = [:]) {
+            self.window = window
+            self.perModel = perModel
+        }
+
+        /// The window this file sets for `model`: its own entry (an exact key
+        /// before another spelling of the same model), else the top-level one.
+        func window(for model: String) -> Window? {
+            if let exact = perModel[model] { return exact }
+            let wanted = canonicalModel(model)
+            if let spelling = perModel.keys.filter({ canonicalModel($0) == wanted }).sorted().first {
+                return perModel[spelling]
+            }
+            return window
+        }
+    }
+
+    /// Everything a host's Claude Code settings say about where a session
+    /// compacts, before its model is known. The app reads it for this Mac's
+    /// sessions, and `actvt-cli` reads it on its own host and sends it with
+    /// each remote session (T-095), so both resolve the point with the same
+    /// rule and the model window only the app knows.
+    public struct Settings: Hashable, Sendable, Codable {
+        /// The files that set a window, highest priority first.
+        public let layers: [Layer]
+
+        public init(layers: [Layer]) {
+            self.layers = layers
+        }
+
+        /// The window set for `model`: the first file that sets one for it
+        /// wins, even with a top-level value over a lower file's per-model
+        /// one. nil when no file sets one.
+        public func window(for model: String) -> Window? {
+            layers.lazy.compactMap { $0.window(for: model) }.first
+        }
+
+        /// The context size at which a session of `model` compacts, or nil
+        /// when it can't be known: nothing set, or `"auto"`, is a window
+        /// Anthropic serves, which no file here holds.
+        public func compactPoint(model: String?, modelWindow: Int64) -> Int64? {
+            guard let model, modelWindow > 0, case .tokens(let tokens) = window(for: model) else { return nil }
+            return threshold(window: tokens, modelWindow: modelWindow)
+        }
     }
 
     /// The context size at which the session compacts, from its window.
@@ -56,30 +130,22 @@ public enum ClaudeCompactPoint {
         min(window, modelWindow) - outputReserve - buffer
     }
 
-    /// Where a session of `model` in `projectPath` compacts, or nil when that
-    /// can't be known: auto-compact is off, a server-tuned table decides it,
-    /// or a settings file sets one of the environment overrides.
-    public static func compactPoint(model: String?, projectPath: String?, modelWindow: Int64,
-                                    home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Int64? {
-        guard let model, modelWindow > 0 else { return nil }
+    /// The settings in force for a session in `projectPath`, or nil when no
+    /// point can be known whatever the model: auto-compact is off, or a
+    /// settings file sets one of the environment overrides.
+    public static func settings(projectPath: String?,
+                                home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Settings? {
         let global = globalConfig(at: home.appendingPathComponent(".claude.json"))
         guard global.enabled else { return nil }
         let files = settingsFiles(projectPath: projectPath, home: home)
         guard !files.contains(where: setsEnvironmentOverride) else { return nil }
-        if let tokens = configured(model: model, files: files)?.window {
-            return threshold(window: tokens, modelWindow: modelWindow)
-        }
-        // Nothing set, or `"auto"`: the model's own window, unless the server
-        // has tuned one, whose shape we haven't seen.
-        return global.tunedWindows ? nil : threshold(window: modelWindow, modelWindow: modelWindow)
+        return Settings(layers: layers(files: files))
     }
 
     /// What `~/.claude.json` says about auto-compact.
     public struct GlobalConfig: Equatable, Sendable {
         /// `autoCompactEnabled`, true when absent (Claude Code's default).
         public let enabled: Bool
-        /// Whether a server-tuned window table is cached (`autoCompactWindowsCache`).
-        public let tunedWindows: Bool
     }
 
     private struct CachedGlobal: Sendable {
@@ -101,13 +167,10 @@ public enum ClaudeCompactPoint {
            cached.path == url.path, cached.modified == modified, cached.size == size {
             return cached.config
         }
-        var config = GlobalConfig(enabled: true, tunedWindows: false)
+        var config = GlobalConfig(enabled: true)
         if let data = try? Data(contentsOf: url),
            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            config = GlobalConfig(
-                enabled: (json["autoCompactEnabled"] as? Bool) ?? true,
-                tunedWindows: json["autoCompactWindowsCache"].map { !($0 is NSNull) } ?? false
-            )
+            config = GlobalConfig(enabled: (json["autoCompactEnabled"] as? Bool) ?? true)
         }
         globalCache.withLock { $0 = CachedGlobal(path: url.path, modified: modified, size: size, config: config) }
         return config
@@ -121,10 +184,20 @@ public enum ClaudeCompactPoint {
         return !environmentOverrides.isDisjoint(with: env.keys)
     }
 
+    /// Where an administrator's settings live, on macOS and on the Linux
+    /// hosts `actvt-cli` runs on.
+    #if os(Linux)
+    static let managedSettings = URL(fileURLWithPath: "/etc/claude-code/managed-settings.json")
+    #else
+    static let managedSettings = URL(fileURLWithPath: "/Library/Application Support/ClaudeCode/managed-settings.json")
+    #endif
+
     /// The settings files that can set the window, highest priority first.
     public static func settingsFiles(projectPath: String?, home: URL) -> [URL] {
-        var files = [URL(fileURLWithPath: "/Library/Application Support/ClaudeCode/managed-settings.json")]
-        if let projectPath, !projectPath.isEmpty {
+        var files = [managedSettings]
+        // Only a real folder: a session whose folder isn't known reads
+        // "(unknown)", which would otherwise resolve against the reader's own.
+        if let projectPath, projectPath.hasPrefix("/") {
             let dir = URL(fileURLWithPath: projectPath).appendingPathComponent(".claude")
             files.append(dir.appendingPathComponent("settings.local.json"))
             files.append(dir.appendingPathComponent("settings.json"))
@@ -133,41 +206,32 @@ public enum ClaudeCompactPoint {
         return files
     }
 
-    /// The window the user configured for `model`, or nil when no file sets
-    /// one. A value Claude Code would reject (under 100,000) is passed over,
-    /// as it is there.
-    public static func configured(model: String, files: [URL]) -> Configured? {
-        let wanted = canonicalModel(model)
-        for file in files {
+    /// What each of `files` sets, highest priority first; a file that sets
+    /// no window is left out. A value Claude Code would reject (under
+    /// 100,000) is passed over, as it is there.
+    public static func layers(files: [URL]) -> [Layer] {
+        files.compactMap { file in
             guard let data = try? Data(contentsOf: file),
                   let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else { continue }
-            if let perModel = settings["modelSettings"] as? [String: Any] {
-                // An exact key wins over another spelling of the same model.
-                var match: Any?
-                for (key, value) in perModel where canonicalModel(key) == wanted {
-                    guard let window = (value as? [String: Any])?["autoCompactWindow"] else { continue }
-                    if key == model { match = window; break }
-                    if match == nil { match = window }
+            else { return nil }
+            var perModel: [String: Window] = [:]
+            for (key, value) in settings["modelSettings"] as? [String: Any] ?? [:] {
+                if let window = ((value as? [String: Any])?["autoCompactWindow"]).flatMap(parse) {
+                    perModel[key] = window
                 }
-                if let match, let result = parse(match, file: file) { return result }
             }
-            if let window = settings["autoCompactWindow"], let result = parse(window, file: file) {
-                return result
-            }
+            let layer = Layer(window: settings["autoCompactWindow"].flatMap(parse), perModel: perModel)
+            return layer.window == nil && perModel.isEmpty ? nil : layer
         }
-        return nil
     }
 
-    private static func parse(_ value: Any, file: URL) -> Configured? {
-        if let text = value as? String, text.lowercased() == "auto" {
-            return Configured(window: nil, file: file)
-        }
+    private static func parse(_ value: Any) -> Window? {
+        if let text = value as? String, text.lowercased() == "auto" { return .auto }
         // A JSON `true` or `false` reads as 1 or 0, which the minimum turns
         // away like any other window too small, on every platform.
         guard let number = value as? NSNumber else { return nil }
         let tokens = number.int64Value
-        return tokens >= minimumWindow ? Configured(window: tokens, file: file) : nil
+        return tokens >= minimumWindow ? .tokens(tokens) : nil
     }
 
     /// One spelling per model: no provider prefix, no `[1m]`, no date or

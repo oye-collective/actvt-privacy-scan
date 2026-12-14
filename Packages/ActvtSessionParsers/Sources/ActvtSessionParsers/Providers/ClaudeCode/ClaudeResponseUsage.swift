@@ -119,9 +119,10 @@ extension ClaudeTranscriptParser.ParsedRecord {
         case let .userText(_, _, _, _, _, isSidechain),
              let .userToolResults(_, _, _, isSidechain),
              let .assistant(_, _, _, isSidechain, _),
-             let .memorySources(_, _, _, isSidechain):
+             let .memorySources(_, _, _, isSidechain),
+             let .command(_, _, _, isSidechain):
             return isSidechain
-        case .systemNotification, .aiTitle, .customTitle:
+        case .systemNotification, .message, .aiTitle, .customTitle:
             return false
         }
     }

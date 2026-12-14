@@ -310,6 +310,7 @@ final class PiProviderTests: XCTestCase {
             case .assistant(_, let b, _):
                 return "assistant:" + b.map { if case .text(let s) = $0 { return s } else { return "?" } }.joined()
             case .systemNotification(_, let t, _): return "system:\(t)"
+            case .message(_, _, let t, _): return "message:\(t)"
             }
         }
         XCTAssertEqual(rendered, [

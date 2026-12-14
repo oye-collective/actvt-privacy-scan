@@ -34,11 +34,19 @@ public enum ClaudeTranscriptParser {
         case userToolResults(uuid: String, results: [UserToolResult], timestamp: Date, isSidechain: Bool)
         case assistant(uuid: String, blocks: [AssistantRawBlock], timestamp: Date, isSidechain: Bool, meta: AssistantMeta)
         case systemNotification(uuid: String, subtype: String, text: String, timestamp: Date)
+        /// Another session's message or a subagent's report (`origin.kind: peer`).
+        /// `address` is the sending session's address (`uds:/tmp/cc-socks/….sock`),
+        /// which this session's own `SendMessage` calls may use for it.
+        case message(uuid: String, from: MessageSender, address: String?, text: String, timestamp: Date)
         case aiTitle(text: String)
         /// The name the user gave the session with `/rename`. Claude Code
         /// re-appends it as the session goes; an empty text clears it.
         case customTitle(text: String)
         case memorySources(uuid: String, sources: [MemorySource], timestamp: Date, isSidechain: Bool)
+        /// A slash command the person typed, with its arguments
+        /// (`/pack-list three days`), from Claude Code's command echo. Not a
+        /// prompt: it names a session that has no prompt and no AI title.
+        case command(uuid: String, text: String, timestamp: Date, isSidechain: Bool)
 
         /// Record identity, stable across copies into another session's
         /// transcript. `nil` for `ai-title` and `custom-title`, which carry no `uuid`.
@@ -48,8 +56,10 @@ public enum ClaudeTranscriptParser {
             case let .userToolResults(uuid, _, _, _):   return uuid
             case let .assistant(uuid, _, _, _, _):      return uuid
             case let .systemNotification(uuid, _, _, _): return uuid
+            case let .message(uuid, _, _, _, _):       return uuid
             case .aiTitle, .customTitle:                return nil
             case let .memorySources(uuid, _, _, _):     return uuid
+            case let .command(uuid, _, _, _):           return uuid
             }
         }
     }
@@ -208,8 +218,9 @@ public enum ClaudeTranscriptParser {
 
         // Legacy string form: `message.content` is a plain string.
         if let text = rawContent as? String {
-            guard !text.isEmpty, !isCliEcho(text) else { return nil }
-            return .userText(uuid: uuid, text: text, timestamp: timestamp, cwd: cwd, gitBranch: gitBranch, isSidechain: isSidechain)
+            guard !text.isEmpty else { return nil }
+            if isCliEcho(text) { return command(text, dict, uuid: uuid, timestamp: timestamp, isSidechain: isSidechain) }
+            return typedText(text, dict, uuid: uuid, timestamp: timestamp, cwd: cwd, gitBranch: gitBranch, isSidechain: isSidechain)
         }
 
         // Array form: blocks of `text` and/or `tool_result`.
@@ -236,8 +247,8 @@ public enum ClaudeTranscriptParser {
         // (tool_results in a text-bearing envelope are already-delivered).
         if !textParts.isEmpty {
             let combined = textParts.joined(separator: "\n")
-            guard !isCliEcho(combined) else { return nil }
-            return .userText(uuid: uuid, text: combined, timestamp: timestamp, cwd: cwd, gitBranch: gitBranch, isSidechain: isSidechain)
+            if isCliEcho(combined) { return command(combined, dict, uuid: uuid, timestamp: timestamp, isSidechain: isSidechain) }
+            return typedText(combined, dict, uuid: uuid, timestamp: timestamp, cwd: cwd, gitBranch: gitBranch, isSidechain: isSidechain)
         }
         if !results.isEmpty {
             return .userToolResults(uuid: uuid, results: results, timestamp: timestamp, isSidechain: isSidechain)
@@ -337,6 +348,72 @@ public enum ClaudeTranscriptParser {
         )
     }
 
+    /// A user record's text, by who wrote it (B-100). Claude Code marks what it
+    /// wrote itself: `isMeta` on text it injects (a skill's body, a `/loop`
+    /// wakeup note, a pasted image's size), and `origin.kind` (older records:
+    /// `turnOrigin`) on a turn something other than the person started.
+    /// - the person's prompt (no origin, `human` or `sdk`) stays `.userText`;
+    /// - another session's message or a subagent's report (`peer`) is a
+    ///   message, under who sent it;
+    /// - a turn something else started (a task notification, a scheduled
+    ///   wakeup) is a notice, with its origin as subtype;
+    /// - the summary a compaction leaves (`isCompactSummary`) is a notice too;
+    /// - other injected text is dropped, as Claude Code itself hides it.
+    private static func typedText(
+        _ text: String, _ dict: [String: Any],
+        uuid: String, timestamp: Date, cwd: String?, gitBranch: String?, isSidechain: Bool
+    ) -> ParsedRecord? {
+        let origin = (dict["origin"] as? [String: Any])?["kind"] as? String ?? dict["turnOrigin"] as? String
+        if origin == "peer" {
+            let fromSubagent = (dict["origin"] as? [String: Any])?["senderTaskId"] != nil
+            let (sender, address, body) = peerMessage(text, fromSubagent: fromSubagent)
+            return .message(uuid: uuid, from: sender, address: address, text: body, timestamp: timestamp)
+        }
+        if dict["isCompactSummary"] as? Bool == true {
+            return .systemNotification(uuid: uuid, subtype: "compact_summary", text: text, timestamp: timestamp)
+        }
+        if dict["isMeta"] as? Bool == true { return nil }
+        switch origin {
+        case nil, "human", "sdk":
+            return .userText(uuid: uuid, text: text, timestamp: timestamp, cwd: cwd, gitBranch: gitBranch, isSidechain: isSidechain)
+        case let origin?:
+            return .systemNotification(uuid: uuid, subtype: origin, text: text, timestamp: timestamp)
+        }
+    }
+
+    /// Who sent a peer record, from which address, and what they said, without
+    /// the envelope Claude Code wraps it in for the model:
+    /// `<cross-session-message from="…" from-name="…">body</cross-session-message>`,
+    /// `<agent-message from="…">` with a hand-back preamble and an indented
+    /// report, then a note on how far to trust it. Unrecognised text is kept
+    /// whole rather than guessed at.
+    private static func peerMessage(_ text: String, fromSubagent: Bool) -> (MessageSender, String?, String) {
+        for tag in ["cross-session-message", "agent-message"] {
+            guard let open = text.range(of: "<\(tag)"),
+                  let openEnd = text.range(of: ">", range: open.upperBound..<text.endIndex),
+                  let close = text.range(of: "</\(tag)>", range: openEnd.upperBound..<text.endIndex)
+            else { continue }
+            var body = String(text[openEnd.upperBound..<close.lowerBound])
+            if let follows = body.range(of: "The report follows:\n") {
+                body = body[follows.upperBound...].split(separator: "\n", omittingEmptySubsequences: false)
+                    .map { $0.hasPrefix("  ") ? String($0.dropFirst(2)) : String($0) }
+                    .joined(separator: "\n")
+            }
+            let attributes = String(text[open.upperBound..<openEnd.lowerBound])
+            let sender: MessageSender = fromSubagent || tag == "agent-message"
+                ? .subagent : .session(attribute("from-name", in: attributes))
+            return (sender, attribute("from", in: attributes), body.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return (fromSubagent ? .subagent : .session(nil), nil, text)
+    }
+
+    private static func attribute(_ name: String, in attributes: String) -> String? {
+        guard let start = attributes.range(of: " \(name)=\""),
+              let end = attributes.range(of: "\"", range: start.upperBound..<attributes.endIndex)
+        else { return nil }
+        return String(attributes[start.upperBound..<end.lowerBound])
+    }
+
     private static func parseSystemRecord(_ dict: [String: Any]) -> ParsedRecord? {
         guard let uuid = dict["uuid"] as? String else { return nil }
         let timestamp = parseTimestamp(dict["timestamp"]) ?? Date()
@@ -400,6 +477,25 @@ public enum ClaudeTranscriptParser {
     public static func isCliEcho(_ text: String) -> Bool {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return cliEchoPattern.firstMatch(in: text, options: [], range: range) != nil
+    }
+
+    /// The command a `<command-name>` echo records, with its arguments
+    /// (`/pack-list three days`). Nil for the other echoes (a command's
+    /// output, the caveat) and for an echo Claude Code wrote itself (`isMeta`).
+    private static func command(
+        _ text: String, _ dict: [String: Any], uuid: String, timestamp: Date, isSidechain: Bool
+    ) -> ParsedRecord? {
+        guard dict["isMeta"] as? Bool != true,
+              let name = tagContent("command-name", in: text), !name.isEmpty else { return nil }
+        let args = tagContent("command-args", in: text) ?? ""
+        return .command(uuid: uuid, text: args.isEmpty ? name : "\(name) \(args)",
+                        timestamp: timestamp, isSidechain: isSidechain)
+    }
+
+    private static func tagContent(_ tag: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(tag)>"),
+              let close = text.range(of: "</\(tag)>", range: open.upperBound..<text.endIndex) else { return nil }
+        return text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func parseTimestamp(_ raw: Any?) -> Date? {

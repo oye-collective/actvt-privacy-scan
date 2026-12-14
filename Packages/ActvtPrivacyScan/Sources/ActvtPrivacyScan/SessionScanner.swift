@@ -13,6 +13,10 @@ public enum TranscriptTextKind: String, Sendable, Hashable, Codable {
     case thinking
     case toolInput = "tool-input"
     case toolResult = "tool-result"
+    /// Another session's message or a subagent's report.
+    case message
+    /// What Claude Code noted in the session: a task's result, a compaction's summary.
+    case notice
 }
 
 /// One text a person reads in a transcript.
@@ -28,13 +32,13 @@ public struct TranscriptText: Sendable, Hashable {
 
 public extension AgentTranscript {
     /// Every text in this transcript a person reads: prompts, replies,
-    /// thinking, what each tool was asked to do, and what it returned. System
-    /// notifications are scaffolding, not user data (`participatesInPIIScan`).
-    /// Record ids, signatures and attached image data are not text, so they
-    /// are never read.
+    /// thinking, what each tool was asked to do and what it returned, the
+    /// messages it received and the notices it holds (a task's result, a
+    /// compaction's summary: the session's words too). Record ids, signatures
+    /// and attached image data are not text, so they are never read.
     var scannableTexts: [TranscriptText] {
         var texts: [TranscriptText] = []
-        for turn in turns where turn.participatesInPIIScan {
+        for turn in turns {
             switch turn {
             case let .user(_, text, timestamp):
                 texts.append(TranscriptText(kind: .user, timestamp: timestamp, tool: nil, text: text))
@@ -49,8 +53,10 @@ public extension AgentTranscript {
                         texts.append(TranscriptText(kind: .toolInput, timestamp: timestamp, tool: name, text: input))
                     }
                 }
-            case .systemNotification:
-                break
+            case let .message(_, _, text, timestamp):
+                texts.append(TranscriptText(kind: .message, timestamp: timestamp, tool: nil, text: text))
+            case let .systemNotification(_, text, timestamp):
+                texts.append(TranscriptText(kind: .notice, timestamp: timestamp, tool: nil, text: text))
             }
         }
         for id in toolResultsByID.keys.sorted() {
