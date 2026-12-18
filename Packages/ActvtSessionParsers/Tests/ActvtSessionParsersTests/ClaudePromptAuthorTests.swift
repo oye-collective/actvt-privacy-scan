@@ -14,7 +14,7 @@ final class ClaudePromptAuthorTests: XCTestCase {
     }
 
     private func notice(_ record: ClaudeTranscriptParser.ParsedRecord?) -> String? {
-        if case let .systemNotification(_, subtype, _, _)? = record { return subtype }
+        if case let .systemNotification(_, subtype, _, _, _)? = record { return subtype }
         return nil
     }
 
@@ -55,6 +55,37 @@ final class ClaudePromptAuthorTests: XCTestCase {
         XCTAssertEqual(notice(parse(#""origin":{"kind":"task-notification"},"turnOrigin":"task_notification","#,
                                     text: "<task-notification>done</task-notification>")), "task-notification")
         XCTAssertEqual(notice(parse(#""turnOrigin":"task_notification","#)), "task_notification")
+    }
+
+    private func noticeText(_ record: ClaudeTranscriptParser.ParsedRecord?) -> String? {
+        if case let .systemNotification(_, _, text, _, _)? = record { return text }
+        return nil
+    }
+
+    /// B-102: a task notification reads as its summary and its result (or a
+    /// monitor's event), without the ids, output path, note and usage.
+    func testATaskNotificationReadsAsItsSummaryAndResult() {
+        let origin = #""origin":{"kind":"task-notification"},"turnOrigin":"task_notification","#
+        let agent = #"<task-notification>\n<task-id>ae45ccde421eef5c4</task-id>\n<tool-use-id>toolu_01C</tool-use-id>\n"#
+            + #"<output-file>/private/tmp/t/ae45.output</output-file>\n<status>completed</status>\n"#
+            + #"<summary>Agent \"Reply with pong\" finished</summary>\n<note>A task-notification fires each time.</note>\n"#
+            + #"<result>pong</result>\n<usage><subagent_tokens>11074</subagent_tokens></usage>\n</task-notification>"#
+        XCTAssertEqual(noticeText(parse(origin, text: agent)), "Agent \"Reply with pong\" finished\n\npong")
+
+        let monitor = #"<task-notification>\n<task-id>bic</task-id>\n<summary>Monitor event: \"ticks\"</summary>\n"#
+            + #"<event>r1 hitches=2</event>\n</task-notification>"#
+        XCTAssertEqual(noticeText(parse(origin, text: monitor)), "Monitor event: \"ticks\"\n\nr1 hitches=2")
+
+        let command = #"<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n"#
+            + #"<summary>Background command \"Build\" failed with exit code 1</summary>\n</task-notification>"#
+        XCTAssertEqual(noticeText(parse(origin, text: command)), "Background command \"Build\" failed with exit code 1")
+    }
+
+    func testAnUnrecognisedTaskNotificationIsKeptWhole() {
+        let origin = #""origin":{"kind":"task-notification"},"#
+        XCTAssertEqual(noticeText(parse(origin, text: "<task-notification>done</task-notification>")),
+                       "<task-notification>done</task-notification>")
+        XCTAssertEqual(noticeText(parse(origin, text: "see <summary>x</summary> above")), "see <summary>x</summary> above")
     }
 
     func testAScheduledWakeupIsANotice() {

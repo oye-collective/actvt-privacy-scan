@@ -45,12 +45,48 @@ public enum ClaudeLoopReader {
     private static let callMarker = Array(#""name":"ScheduleWakeup""#.utf8)
     static let chunkSize = 1 << 20
 
+    /// What a search learned about one file: how far it was searched, to the
+    /// end of its last whole line, and where its last call's line starts.
+    struct Searched: Sendable {
+        let through: UInt64
+        let callLineStart: UInt64?
+    }
+
+    /// What earlier searches found, for a caller that reads the same
+    /// transcripts again and again: the app's Loops card, every minute while
+    /// the Overview is open (P-052). A file that hasn't grown is answered
+    /// without searching it; one that has is searched only in what was
+    /// written since. A transcript only grows, so one that got shorter is
+    /// searched whole again. A fresh memory, the default, searches each file
+    /// whole, which is all a CLI run that reads each file once needs.
+    public final class Memory: @unchecked Sendable {
+        private let lock = NSLock()
+        private var searched: [String: Searched] = [:]
+
+        public init() {}
+
+        func searched(_ path: String) -> Searched? {
+            lock.lock(); defer { lock.unlock() }
+            return searched[path]
+        }
+
+        func remember(_ path: String, _ value: Searched) {
+            lock.lock(); defer { lock.unlock() }
+            searched[path] = value
+        }
+    }
+
     /// The last tick of the transcript at `url`, or nil when it never
     /// scheduled a wake or its last call ended the loop (`stop`).
-    public static func lastTick(fileURL url: URL) throws -> ClaudeLoopTick? {
+    public static func lastTick(fileURL url: URL, memory: Memory = Memory()) throws -> ClaudeLoopTick? {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        guard let start = try lastCallLineStart(in: handle) else { return nil }
+        let size = try handle.seekToEnd()
+        let known = memory.searched(url.path).flatMap { $0.through <= size ? $0 : nil }
+        let found = try lastCallLineStart(in: handle, size: size, from: known?.through ?? 0)
+        let callLineStart = found.lineStart ?? known?.callLineStart
+        memory.remember(url.path, Searched(through: found.through, callLineStart: callLineStart))
+        guard let start = callLineStart else { return nil }
         try handle.seek(toOffset: start)
         let rest = try handle.readToEnd() ?? Data()
         let lines = rest.split(separator: 0x0A, omittingEmptySubsequences: true).map { Data($0) }
@@ -105,27 +141,38 @@ public enum ClaudeLoopReader {
 
     // MARK: - Finding the call
 
-    /// The offset of the line holding the last real `ScheduleWakeup` call,
-    /// searching backwards a chunk at a time. A session that never scheduled
-    /// is read whole, which costs about 0.5 s for all of a busy host's
-    /// transcripts (1.8 GB on dgx, 1.2 GB on mac-bar, 2026-10-12).
-    private static func lastCallLineStart(in handle: FileHandle) throws -> UInt64? {
-        let size = try handle.seekToEnd()
+    /// The offset of the line holding the last real `ScheduleWakeup` call at
+    /// or after `floor`, searching backwards a chunk at a time, and how far
+    /// the file is now searched: to the end of its last whole line, so a
+    /// record still being written is searched again next time. Searched from
+    /// the start, a session that never scheduled is read whole, which costs
+    /// about 0.5 s for all of a busy host's transcripts (1.8 GB on dgx, 1.2 GB
+    /// on mac-bar, 2026-10-12). `floor` is always a line's start, so no call
+    /// straddles it.
+    private static func lastCallLineStart(
+        in handle: FileHandle, size: UInt64, from floor: UInt64
+    ) throws -> (lineStart: UInt64?, through: UInt64) {
         var end = size
-        while end > 0 {
+        var through = floor
+        var isLastChunk = true
+        while end > floor {
             // Overlap by the marker's length so a match across chunks is found.
-            let start = end > UInt64(chunkSize) ? end - UInt64(chunkSize) : 0
+            let start = end - floor > UInt64(chunkSize) ? end - UInt64(chunkSize) : floor
             try handle.seek(toOffset: start)
             let chunk = [UInt8](try handle.read(upToCount: Int(end - start)) ?? Data())
+            if isLastChunk {
+                isLastChunk = false
+                if let newline = chunk.lastIndex(of: 0x0A) { through = start + UInt64(newline) + 1 }
+            }
             for offset in matchOffsets(in: chunk).reversed() {
                 let lineStart = try lineStartOffset(before: start + UInt64(offset), in: handle)
-                if try isCall(lineAt: lineStart, in: handle) { return lineStart }
+                if try isCall(lineAt: lineStart, in: handle) { return (lineStart, through) }
             }
-            guard start > 0 else { break }
+            guard start > floor else { break }
             end = start + UInt64(callMarker.count - 1)
             if end >= size { break }
         }
-        return nil
+        return (nil, through)
     }
 
     private static func matchOffsets(in chunk: [UInt8]) -> [Int] {

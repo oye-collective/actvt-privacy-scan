@@ -206,9 +206,12 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
     /// the call sits, or nil when it never scheduled a wake or stopped. Used
     /// by `actvt-cli loops`; the summary's `wakesAt` keeps to the tail, which
     /// is enough for a list refresh and cheap enough to run on every one.
-    public func loadLoopTick(id: String) async throws -> ClaudeLoopTick? {
+    /// `memory` carries what earlier reads of the same files found.
+    public func loadLoopTick(
+        id: String, memory: ClaudeLoopReader.Memory = ClaudeLoopReader.Memory()
+    ) async throws -> ClaudeLoopTick? {
         let session = try await resolveSession(id: id).session
-        return try ClaudeLoopReader.lastTick(fileURL: session.fileURL)
+        return try ClaudeLoopReader.lastTick(fileURL: session.fileURL, memory: memory)
     }
 
     /// The `projects` root a session was found under, whose config directory
@@ -346,14 +349,18 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
                     }
                     turns.append(.assistant(recordUUID: uuid, blocks: blocks, timestamp: timestamp))
 
-                case let .systemNotification(uuid, _, text, timestamp):
+                case let .systemNotification(uuid, _, text, timestamp, _):
                     turns.append(.systemNotification(recordUUID: uuid, text: text, timestamp: timestamp))
 
                 case let .message(uuid, sender, address, text, timestamp):
                     turns.append(.message(recordUUID: uuid, from: sender, text: text, timestamp: timestamp))
                     if let address, case let .session(name?) = sender { peerNames[address] = name }
 
-                case .aiTitle, .customTitle, .command:
+                case let .command(_, _, _, recordCwd, _, isSidechain):
+                    guard thread.owns(isSidechain: isSidechain) else { return }
+                    if cwd == nil, let recordCwd { cwd = recordCwd }
+
+                case .aiTitle, .customTitle:
                     return
 
                 case let .memorySources(_, sources, _, isSidechain):
@@ -507,7 +514,7 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
                 if fields.cwd == nil, let cwd = meta.cwd { fields.cwd = cwd }
                 if fields.gitBranch == nil, let gitBranch = meta.gitBranch { fields.gitBranch = gitBranch }
 
-            case let .systemNotification(_, _, _, timestamp), let .message(_, _, _, _, timestamp):
+            case let .systemNotification(_, _, _, timestamp, _), let .message(_, _, _, _, timestamp):
                 if fields.startedAt == nil { fields.startedAt = timestamp }
 
             case .aiTitle(let text):
@@ -519,9 +526,14 @@ public actor ClaudeCodeSessionSource: AgentSessionSource {
             case .memorySources:
                 continue
 
-            case let .command(_, text, timestamp, isSidechain):
+            case let .command(_, text, timestamp, cwd, gitBranch, isSidechain):
                 guard !isSidechain else { continue }
                 if fields.firstCommand == nil { fields.firstCommand = text }
+                // A loop's head and tail are its command and the skill text
+                // Claude Code injects after it (`isMeta`), so the command's
+                // working directory is often the only one the summary sees.
+                if fields.cwd == nil, let cwd { fields.cwd = cwd }
+                if fields.gitBranch == nil, let gitBranch { fields.gitBranch = gitBranch }
                 if fields.startedAt == nil { fields.startedAt = timestamp }
             }
         }

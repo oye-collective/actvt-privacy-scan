@@ -30,7 +30,7 @@ extension ClaudeTranscriptParser.ParsedRecord {
             return !isSidechain
         case .message:
             return true
-        case let .systemNotification(_, subtype, _, _):
+        case let .systemNotification(_, subtype, _, _, _):
             return subtype != "compact_summary" && !ClaudeTranscriptParser.allowedSystemSubtypes.contains(subtype)
         case .userToolResults, .assistant, .memorySources, .aiTitle, .customTitle, .command:
             return false
@@ -99,7 +99,7 @@ private extension ClaudeTranscriptParser.ParsedRecord {
     /// When a record that opens a turn was written.
     var openedAt: Date? {
         switch self {
-        case let .userText(_, _, t, _, _, _), let .systemNotification(_, _, _, t), let .message(_, _, _, _, t):
+        case let .userText(_, _, t, _, _, _), let .systemNotification(_, _, _, t, _), let .message(_, _, _, _, t):
             return t
         default:
             return nil

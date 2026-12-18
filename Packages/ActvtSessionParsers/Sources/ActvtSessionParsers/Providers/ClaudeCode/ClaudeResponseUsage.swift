@@ -120,7 +120,7 @@ extension ClaudeTranscriptParser.ParsedRecord {
              let .userToolResults(_, _, _, isSidechain),
              let .assistant(_, _, _, isSidechain, _),
              let .memorySources(_, _, _, isSidechain),
-             let .command(_, _, _, isSidechain):
+             let .command(_, _, _, _, _, isSidechain):
             return isSidechain
         case .systemNotification, .message, .aiTitle, .customTitle:
             return false

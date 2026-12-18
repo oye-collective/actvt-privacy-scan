@@ -50,7 +50,14 @@ public enum PIIRegexPatterns {
     /// (`lin_api_`), DigitalOcean (`dop_v1_`, `doo_`, `dor_`), Shopify (`shpat_`…),
     /// Supabase (`sbp_`), Postman (`PMAK-`), Notion (`ntn_`), Grafana (`glsa_`, `glc_`),
     /// Databricks (`dapi` + 32 hex) and Doppler (`dp.pt.`…).
-    public static let prefixedToken = #"\b(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|ya29\.[A-Za-z0-9_-]{40,}|pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|SK[0-9a-f]{32}(?![A-Za-z0-9])|ops_eyJ[A-Za-z0-9_-]{20,}|\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{60,}|r8_[A-Za-z0-9]{30,}|lin_api_[A-Za-z0-9]{40,}|do[por]_v1_[a-f0-9]{64,}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32,}|sbp_[a-f0-9]{40,}|PMAK-[a-f0-9]{24}-[a-f0-9]{34}|ntn_[A-Za-z0-9]{40,}|gl(?:sa|c)_[A-Za-z0-9_+/]{32,}|dapi[a-f0-9]{32}(?![A-Za-z0-9])|dp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,})"#
+    /// Ruleset 10 (B-113) adds LangSmith (`lsv2_pt_`, `lsv2_sk_`), Pinecone (`pcsk_`),
+    /// Perplexity (`pplx-`), Fireworks (`fw_`, with a digit, so `fw_updateHandler…` names stay), Resend (`re_`), PlanetScale (`pscale_tkn_`…),
+    /// Sentry (`sntryu_`, `sntrys_`), Figma (`figd_`, `figp_`), Atlassian (`ATATT3`),
+    /// Fly.io (`fo1_`, `fm2_`…), Netlify (`nfp_`), Pulumi (`pul-`), Airtable (`pat….`) and
+    /// Heroku (`HRKU-AA`), each in the shape gitleaks or trufflehog documents. A generic
+    /// "prefix plus random body" rule was measured instead and rejected: object ids
+    /// (`toolu_…`, `evt_…`, `PVTI_…`) have the same shape and fill agent transcripts.
+    public static let prefixedToken = #"\b(?:sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|ya29\.[A-Za-z0-9_-]{40,}|pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{16,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|SK[0-9a-f]{32}(?![A-Za-z0-9])|ops_eyJ[A-Za-z0-9_-]{20,}|\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{60,}|r8_[A-Za-z0-9]{30,}|lin_api_[A-Za-z0-9]{40,}|do[por]_v1_[a-f0-9]{64,}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32,}|sbp_[a-f0-9]{40,}|PMAK-[a-f0-9]{24}-[a-f0-9]{34}|ntn_[A-Za-z0-9]{40,}|gl(?:sa|c)_[A-Za-z0-9_+/]{32,}|dapi[a-f0-9]{32}(?![A-Za-z0-9])|dp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}|lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}|pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}|pplx-[A-Za-z0-9]{48}|fw_(?=[A-Za-z]{0,39}[0-9])[A-Za-z0-9]{20,40}|re_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}|pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_=.-]{32,64}|sntryu_[a-f0-9]{64}|sntrys_eyJpYXQiO[A-Za-z0-9+/=_]{50,}|fig[dp]_[A-Za-z0-9_=-]{40,54}|ATATT3[A-Za-z0-9_=-]{186}|fo1_[A-Za-z0-9_-]{43}|fm[12][ar]?_[A-Za-z0-9+/]{100,}={0,3}|nfp_[A-Za-z0-9_]{36}|pul-[a-f0-9]{40}|pat[A-Za-z0-9]{14}\.[a-f0-9]{64}|HRKU-AA[A-Za-z0-9_-]{58})"#
     /// Webhook URLs whose path is the credential: anyone holding one can post as
     /// the integration. Slack (`hooks.slack.com/services/T…/B…/…`) and Discord
     /// (`discord.com/api/webhooks/<id>/<token>`, also `discordapp.com`).
@@ -91,7 +98,7 @@ public final class RegexPIIDetector: PIIDetector {
     /// Bump when the patterns or category mapping change so the metrics
     /// indexer (which stores this in `SessionMetrics.piiScanVersion`) re-scans
     /// stale rows on the next reconcile.
-    public static let rulesetVersion = 9
+    public static let rulesetVersion = 10
 
     public let isReady = true
 

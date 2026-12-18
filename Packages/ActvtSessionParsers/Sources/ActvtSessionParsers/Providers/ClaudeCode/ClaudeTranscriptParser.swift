@@ -33,7 +33,10 @@ public enum ClaudeTranscriptParser {
         case userText(uuid: String, text: String, timestamp: Date, cwd: String?, gitBranch: String?, isSidechain: Bool)
         case userToolResults(uuid: String, results: [UserToolResult], timestamp: Date, isSidechain: Bool)
         case assistant(uuid: String, blocks: [AssistantRawBlock], timestamp: Date, isSidechain: Bool, meta: AssistantMeta)
-        case systemNotification(uuid: String, subtype: String, text: String, timestamp: Date)
+        /// `compaction` is set on a `compact_boundary`: what set it off and
+        /// how large the context was when it ran.
+        case systemNotification(uuid: String, subtype: String, text: String, timestamp: Date,
+                                compaction: Compaction? = nil)
         /// Another session's message or a subagent's report (`origin.kind: peer`).
         /// `address` is the sending session's address (`uds:/tmp/cc-socks/….sock`),
         /// which this session's own `SendMessage` calls may use for it.
@@ -46,7 +49,9 @@ public enum ClaudeTranscriptParser {
         /// A slash command the person typed, with its arguments
         /// (`/pack-list three days`), from Claude Code's command echo. Not a
         /// prompt: it names a session that has no prompt and no AI title.
-        case command(uuid: String, text: String, timestamp: Date, isSidechain: Bool)
+        /// It carries the working directory like every record, which is all
+        /// a session started by a command may have to name its project.
+        case command(uuid: String, text: String, timestamp: Date, cwd: String?, gitBranch: String?, isSidechain: Bool)
 
         /// Record identity, stable across copies into another session's
         /// transcript. `nil` for `ai-title` and `custom-title`, which carry no `uuid`.
@@ -55,11 +60,11 @@ public enum ClaudeTranscriptParser {
             case let .userText(uuid, _, _, _, _, _):    return uuid
             case let .userToolResults(uuid, _, _, _):   return uuid
             case let .assistant(uuid, _, _, _, _):      return uuid
-            case let .systemNotification(uuid, _, _, _): return uuid
+            case let .systemNotification(uuid, _, _, _, _): return uuid
             case let .message(uuid, _, _, _, _):       return uuid
             case .aiTitle, .customTitle:                return nil
             case let .memorySources(uuid, _, _, _):     return uuid
-            case let .command(uuid, _, _, _):           return uuid
+            case let .command(uuid, _, _, _, _, _):     return uuid
             }
         }
     }
@@ -86,6 +91,28 @@ public enum ClaudeTranscriptParser {
             self.record = record
             self.sessionId = sessionId
             self.originSessionId = originSessionId
+        }
+    }
+
+    /// A compaction's own account of itself, from the boundary record's
+    /// `compactMetadata` (`{"trigger":"auto","preTokens":170849,…}`).
+    public struct Compaction: Sendable, Hashable {
+        /// `"auto"` when Claude Code compacted on its own, `"manual"` for `/compact`.
+        public let trigger: String
+        /// The context, in tokens, when the compaction ran.
+        public let preTokens: Int64
+
+        public init(trigger: String, preTokens: Int64) {
+            self.trigger = trigger
+            self.preTokens = preTokens
+        }
+
+        init?(_ metadata: Any?) {
+            guard let metadata = metadata as? [String: Any],
+                  let trigger = metadata["trigger"] as? String,
+                  let preTokens = (metadata["preTokens"] as? NSNumber)?.int64Value
+            else { return nil }
+            self.init(trigger: trigger, preTokens: preTokens)
         }
     }
 
@@ -127,6 +154,11 @@ public enum ClaudeTranscriptParser {
         /// them repeats the response's `usage`, so this is what lets a consumer
         /// count a response once.
         public var messageID: String?
+        /// The kind of error a turn Claude Code wrote itself reports
+        /// (`authentication_failed`, `server_error`, `rate_limit`, …), read
+        /// from the record's `isApiErrorMessage` and `error`; nil for any other
+        /// turn. Claude Code's own label, so no guessing from the wording (B-114).
+        public var apiError: String?
     }
 
     public enum AssistantRawBlock: Sendable, Hashable {
@@ -228,6 +260,7 @@ public enum ClaudeTranscriptParser {
 
         var textParts: [String] = []
         var results: [UserToolResult] = []
+        let refused = (dict["toolUseResult"] as? [String: Any])?["success"] as? Bool == false
         for block in blocks {
             guard let blockType = block["type"] as? String else { continue }
             switch blockType {
@@ -235,7 +268,10 @@ public enum ClaudeTranscriptParser {
                 if let t = block["text"] as? String { textParts.append(t) }
             case "tool_result":
                 guard let toolUseID = block["tool_use_id"] as? String else { continue }
-                let isError = block["is_error"] as? Bool ?? false
+                // A tool may report failure in the record's `toolUseResult`
+                // instead (`SendMessage` to a session that isn't reachable:
+                // `success: false`, no `is_error`; B-103).
+                let isError = block["is_error"] as? Bool ?? false || refused
                 let content = stringifyToolResultContent(block["content"])
                 results.append(UserToolResult(toolUseID: toolUseID, content: content, isError: isError))
             default:
@@ -302,7 +338,8 @@ public enum ClaudeTranscriptParser {
             gitBranch: dict["gitBranch"] as? String,
             version: dict["version"] as? String,
             usage: parseUsage(message["usage"]),
-            messageID: message["id"] as? String
+            messageID: message["id"] as? String,
+            apiError: dict["isApiErrorMessage"] as? Bool == true ? (dict["error"] as? String ?? "unknown") : nil
         )
 
         // Drop empty records *unless* they still carry usage — token-only
@@ -376,6 +413,8 @@ public enum ClaudeTranscriptParser {
         switch origin {
         case nil, "human", "sdk":
             return .userText(uuid: uuid, text: text, timestamp: timestamp, cwd: cwd, gitBranch: gitBranch, isSidechain: isSidechain)
+        case "task-notification":
+            return .systemNotification(uuid: uuid, subtype: "task-notification", text: taskNotification(text), timestamp: timestamp)
         case let origin?:
             return .systemNotification(uuid: uuid, subtype: origin, text: text, timestamp: timestamp)
         }
@@ -407,6 +446,29 @@ public enum ClaudeTranscriptParser {
         return (fromSubagent ? .subagent : .session(nil), nil, text)
     }
 
+    /// A background task's notice as a person reads it: its `<summary>`
+    /// (which already says how it ended: "finished", "failed with exit code
+    /// 1", "was stopped"), then its `<result>` or a monitor's `<event>`. The
+    /// envelope's ids, output path, note to the model and usage stay out
+    /// (B-102). Text that isn't one whole envelope is kept as it is.
+    private static func taskNotification(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<task-notification>"), trimmed.hasSuffix("</task-notification>"),
+              let summary = element("summary", in: trimmed)
+        else { return text }
+        return [summary, element("result", in: trimmed) ?? element("event", in: trimmed)]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+
+    private static func element(_ tag: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(tag)>"),
+              let close = text.range(of: "</\(tag)>", range: open.upperBound..<text.endIndex)
+        else { return nil }
+        return String(text[open.upperBound..<close.lowerBound])
+    }
+
     private static func attribute(_ name: String, in attributes: String) -> String? {
         guard let start = attributes.range(of: " \(name)=\""),
               let end = attributes.range(of: "\"", range: start.upperBound..<attributes.endIndex)
@@ -425,7 +487,8 @@ public enum ClaudeTranscriptParser {
             return nil
         }
         let text = (dict["content"] as? String) ?? "[\(subtype)]"
-        return .systemNotification(uuid: uuid, subtype: subtype, text: text, timestamp: timestamp)
+        return .systemNotification(uuid: uuid, subtype: subtype, text: text, timestamp: timestamp,
+                                   compaction: Compaction(dict["compactMetadata"]))
     }
 
     private static func parseAiTitleRecord(_ dict: [String: Any]) -> ParsedRecord? {
@@ -489,7 +552,8 @@ public enum ClaudeTranscriptParser {
               let name = tagContent("command-name", in: text), !name.isEmpty else { return nil }
         let args = tagContent("command-args", in: text) ?? ""
         return .command(uuid: uuid, text: args.isEmpty ? name : "\(name) \(args)",
-                        timestamp: timestamp, isSidechain: isSidechain)
+                        timestamp: timestamp, cwd: dict["cwd"] as? String,
+                        gitBranch: dict["gitBranch"] as? String, isSidechain: isSidechain)
     }
 
     private static func tagContent(_ tag: String, in text: String) -> String? {

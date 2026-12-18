@@ -1,8 +1,8 @@
 import Foundation
 
 /// The messages a session exchanged with other Claude Code sessions (#105),
-/// from its loaded transcript: what it sent with `SendMessage` and what
-/// arrived from another session. Messages to and reports from its own
+/// from its loaded transcript: what it sent with `SendMessage` (and wasn't
+/// refused) and what arrived from another session. Messages to and reports from its own
 /// subagents are part of its own work, so they are left out.
 ///
 /// Claude Code names the other session as it lists it (`ListAgents`), or
@@ -34,8 +34,10 @@ public struct SessionMessages: Sendable, Hashable {
         for turn in transcript.turns {
             switch turn {
             case let .assistant(uuid, blocks, timestamp):
-                for case let .toolUse(_, name, input) in blocks {
-                    guard let sent = ClaudeSentMessage(toolName: name, input: input), !sent.toSubagent else { continue }
+                for case let .toolUse(id, name, input) in blocks {
+                    guard let sent = ClaudeSentMessage(toolName: name, input: input), !sent.toSubagent,
+                          // One that wasn't delivered wasn't sent (B-103).
+                          transcript.toolResultsByID[id]?.isError != true else { continue }
                     messages.append(Message(direction: .sent, peer: sent.recipientName(transcript.peerNames), text: sent.text,
                                             timestamp: timestamp, recordUUID: uuid))
                 }

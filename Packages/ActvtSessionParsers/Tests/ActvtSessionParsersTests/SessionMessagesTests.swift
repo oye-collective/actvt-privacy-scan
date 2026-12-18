@@ -47,6 +47,19 @@ final class SessionMessagesTests: XCTestCase {
                        ["Counting test with loopb session", "Counting test with loopb session"])
     }
 
+    /// B-103: a send whose result refused it (the other session had exited)
+    /// isn't a message that was sent.
+    func testARefusedSendIsLeftOut() {
+        let transcript = AgentTranscript(
+            sessionId: "s", agentKind: .claudeCode, projectPath: "/p",
+            turns: [send("a1", #"{"to":"t101b-8c","message":"got it, thanks.","recipient":"t101b-8c","recipient_kind":"name"}"#),
+                    send("a2", #"{"to":"t101b-8c","message":"still there?","recipient":"t101b-8c","recipient_kind":"name"}"#)],
+            toolResultsByID: ["t-a1": ToolResult(content: #"{"success":false,"message":"No agent named 't101b-8c' is reachable."}"#, isError: true),
+                              "t-a2": ToolResult(content: #"{"success":true}"#, isError: false)])
+        XCTAssertEqual(SessionMessages(transcript).messages.map(\.recordUUID), ["a2"])
+        XCTAssertEqual(SessionMessages(transcript).sentCount, 1)
+    }
+
     func testASessionWithOnlySubagentTrafficHasNoMessages() {
         let transcript = AgentTranscript(
             sessionId: "s", agentKind: .claudeCode, projectPath: "/p",

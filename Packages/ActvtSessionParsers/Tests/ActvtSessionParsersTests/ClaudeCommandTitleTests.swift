@@ -58,6 +58,16 @@ final class ClaudeCommandTitleTests: XCTestCase {
         XCTAssertEqual(s.title, "/pack-list three days")
     }
 
+    /// Every loop starts this way, and the Loops card keeps one loop per
+    /// project: a command whose skill text is Claude Code's own (`isMeta`)
+    /// still names its project, from the command's working directory (B-117).
+    func testACommandOnlySessionKeepsItsProject() async throws {
+        try write([user("u1", echo), skillBody, reply], id: "s4")
+        let s = try await summary("s4")
+        XCTAssertEqual(s.projectPath, "/Users/x/proj")
+        XCTAssertEqual(s.gitBranch, "main")
+    }
+
     func testAPromptOrAnAITitleStillWins() async throws {
         try write([user("u1", echo), skillBody, reply, user("u3", "now for a week")], id: "s2")
         let typed = try await summary("s2")
@@ -72,14 +82,15 @@ final class ClaudeCommandTitleTests: XCTestCase {
         func parse(_ record: [String: Any]) throws -> ClaudeTranscriptParser.ParsedRecord? {
             ClaudeTranscriptParser.parseLine(try JSONSerialization.data(withJSONObject: record))
         }
-        guard case let .command(_, text, _, isSidechain)? = try parse(user("u1", echo)) else {
+        guard case let .command(_, text, _, cwd, _, isSidechain)? = try parse(user("u1", echo)) else {
             return XCTFail("a command echo should parse as the command")
         }
         XCTAssertEqual(text, "/pack-list three days")
+        XCTAssertEqual(cwd, "/Users/x/proj")
         XCTAssertFalse(isSidechain)
 
         let bare = "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"
-        guard case let .command(_, clear, _, _)? = try parse(user("u4", bare)) else {
+        guard case let .command(_, clear, _, _, _, _)? = try parse(user("u4", bare)) else {
             return XCTFail("a command with no arguments should parse too")
         }
         XCTAssertEqual(clear, "/clear")

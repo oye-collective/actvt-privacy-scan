@@ -141,6 +141,32 @@ final class RegexPIIDetectorTests: XCTestCase {
         XCTAssertEqual(hits(text).map(\.1), [])
     }
 
+    /// Agent-stack tokens that ruleset 9 missed when pasted bare (B-113): LangSmith,
+    /// Pinecone, Perplexity, Fireworks, Resend, PlanetScale, Sentry, Figma, Atlassian,
+    /// Fly.io, Netlify, Pulumi, Airtable and Heroku. Made-up values in each format's shape.
+    func testDetectsBareAgentStackTokens() throws {
+        for token in try SecretFixtures.strings("bareAgentStackTokens") {
+            let h = hits("here it is \(token) thanks")
+            XCTAssertEqual(h.count, 1, token)
+            XCTAssertEqual(h.first?.0, .secret, token)
+            XCTAssertEqual(h.first?.1, token)
+        }
+    }
+
+    /// Object ids share a token's shape (a short prefix, then a random body) and fill
+    /// agent transcripts, which is why B-113 lists prefixes instead of matching the
+    /// shape. Neither they nor names that start like the new prefixes are secrets.
+    func testObjectIdsAndAgentStackPrefixLookalikesAreNotSecrets() {
+        let text = """
+        Call toolu_01AbCdEfGhIjKlMnOpQrStUv, event evt_1QabcDEFghiJKLmnoPQRstuv, price pri_01hv2k3m4n5p6q7r8s9t0vwx,
+        item PVTI_lADOABCDEFGH4Ab1cd2, message msg_01XyZaBcDeFgHiJkLmNoPq.
+        The fw_updateHandlerCallbackNames table, re_run_all_tests, the lsv2_pt_ prefix, pcsk_ keys, pplx-api docs,
+        pscale_tkn_ tokens, sntryu_ and figd_ tokens, ATATT3 tokens, fo1_ tokens, nfp_ tokens, pul-request, HRKU-AA keys,
+        and patterns.json in pat_files.
+        """
+        XCTAssertEqual(hits(text).map(\.1), [])
+    }
+
     /// Hashes, ids, versions and the documented webhook endpoints share these
     /// formats' alphabets but carry no credential.
     func testServiceTokenLookalikesAreNotSecrets() {
